@@ -37,8 +37,25 @@ jobs:
               except Exception:
                   raise SystemExit(f"{method}: connection or response error") from None
               if "error" in result:
-                  code = result["error"].get("error_code", "unknown")
-                  raise SystemExit(f"{method}: VK API error {code}")
+                  error = result["error"]
+                  code = error.get("error_code", "unknown")
+                  subcode = error.get("error_subcode", error.get("subcode"))
+                  if not isinstance(subcode, int):
+                      subcode = "not supplied"
+                  msg = str(error.get("error_msg", "")).lower()
+                  hints = []
+                  for words, label in [
+                      (("ip", "address"), "IP address restriction"),
+                      (("group auth", "community token"), "community authorization restriction"),
+                      (("expired",), "expired token"),
+                      (("invalid access token", "invalid token"), "invalid token"),
+                      (("2fa", "two-factor"), "two-factor authentication requirement"),
+                      (("access denied", "permission"), "permission restriction"),
+                  ]:
+                      if any(word in msg for word in words):
+                          hints.append(label)
+                  print(f"{method}: VK error {code}; subcode {subcode}; hints: {', '.join(hints) or 'none'}", flush=True)
+                  raise SystemExit(1)
               return result.get("response")
           rights = call("groups.getTokenPermissions")
           if not isinstance(rights, dict) or not (rights.get("mask", 0) & 8192 or any(p.get("name") == "wall" for p in rights.get("permissions", []))):
