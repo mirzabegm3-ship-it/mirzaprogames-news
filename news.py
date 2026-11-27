@@ -1,4 +1,5 @@
 """MirzaPROGames news collector. Preview only; does not publish."""
+import argparse
 import json
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -46,8 +47,13 @@ def steam_news():
     return items
 
 def main():
+    parser = argparse.ArgumentParser(description="Preview news by source")
+    parser.add_argument("--source", choices=["blitz", "steam", "all"], default="all")
+    args = parser.parse_args()
+    readers = {"blitz": ("Tanks Blitz", blitz_news), "steam": ("Steam", steam_news)}
+    selected = readers.values() if args.source == "all" else [readers[args.source]]
     failed = False
-    for name, reader in [("Tanks Blitz", blitz_news), ("Steam", steam_news)]:
+    for name, reader in selected:
         try:
             items = list({item["id"]: item for item in reader()}.values())
             print(json.dumps({"source": name, "count": len(items), "preview": items[:5]}, ensure_ascii=False))
