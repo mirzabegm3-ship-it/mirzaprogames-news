@@ -1,33 +1,62 @@
-"""MirzaPROGames news integration: test mode, no external publication."""
+"""MirzaPROGames news collector. Preview only; does not publish."""
 import json
-import os
 import urllib.request
 import xml.etree.ElementTree as ET
+from bs4 import BeautifulSoup
+from urllib.parse import urlsplit
 
-def read_feed(url):
-    request = urllib.request.Request(url, headers={"User-Agent": "MirzaPROGames-News/1.0"})
-    with urllib.request.urlopen(request, timeout=25) as response:
-        root = ET.fromstring(response.read(2_000_001))
-    return [
-        {"title": item.findtext("title", ""), "url": item.findtext("link", "")}
-        for item in root.findall("./channel/item")
-        if item.findtext("title") and item.findtext("link")
-    ]
+BLITZ = "https://t.me/s/tanks_blitz_official"
+STEAM = "https://store.steampowered.com/feeds/news/collection/steam/?l=russian"
+
+def download(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 MirzaPROGames-News/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as response:
+        data = response.read(4_000_001)
+    if len(data) > 4_000_000:
+        raise ValueError("Source response exceeds size limit")
+    return data
+
+def blitz_news():
+    soup = BeautifulSoup(download(BLITZ), "html.parser")
+    items = []
+    for post in soup.select(".tgme_widget_message[data-post]"):
+        ident = post.get("data-post", "")
+        if not ident.startswith("tanks_blitz_official/") or not ident.split("/")[-1].isdigit():
+            continue
+        body = post.select_one(".tgme_widget_message_text")
+        if not body:
+            continue
+        title = " ".join(body.get_text(" ", strip=True).split())[:140]
+        if title:
+            items.append({"id": "blitz:" + ident, "title": title, "url": "https://t.me/" + ident})
+    if not items:
+        raise ValueError("No Blitz text posts found; check source markup")
+    return list(reversed(items))
+
+def steam_news():
+    root = ET.fromstring(download(STEAM))
+    items = []
+    for item in root.findall("./channel/item"):
+        title = (item.findtext("title") or "").strip()
+        url = (item.findtext("link") or "").strip()
+        if title and urlsplit(url).hostname in {"store.steampowered.com", "steamcommunity.com"}:
+            items.append({"id": "steam:" + url, "title": title, "url": url})
+    if not items:
+        raise ValueError("No Steam announcements found; check RSS format")
+    return items
 
 def main():
-    sources = {
-        "Tanks Blitz": os.environ.get("TANKS_BLITZ_FEED_URL", ""),
-        "Steam": os.environ.get("STEAM_FEED_URL", ""),
-    }
-    for name, url in sources.items():
-        if not url:
-            print(f"{name}: source not configured")
-            continue
-        if not url.startswith("https://"):
-            raise ValueError("Feed must use HTTPS")
-        items = read_feed(url)
-        print(json.dumps({"source": name, "items": items[:5]}, ensure_ascii=False))
-    print("Dry run only: VK and Lolka publishing disabled.")
+    failed = False
+    for name, reader in [("Tanks Blitz", blitz_news), ("Steam", steam_news)]:
+        try:
+            items = list({item["id"]: item for item in reader()}.values())
+            print(json.dumps({"source": name, "count": len(items), "preview": items[:5]}, ensure_ascii=False))
+        except Exception as exc:
+            failed = True
+            print(f"{name}: {type(exc).__name__}")
+    print("Preview only. No messages sent to VK or Lolka.")
+    if failed:
+        raise SystemExit(1)
 
 if __name__ == "__main__":
     main()
