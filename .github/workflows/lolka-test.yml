@@ -1,0 +1,64 @@
+name: Lolka webhook test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: lolka-webhook-test
+  cancel-in-progress: false
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: Tanks Blitz
+            secret_name: LOLKA_BLITZ_WEBHOOK
+          - source: Steam
+            secret_name: LOLKA_STEAM_WEBHOOK
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send one test message
+        env:
+          WEBHOOK_URL: ${{ secrets[matrix.secret_name] }}
+          SOURCE: ${{ matrix.source }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+          import urllib.error
+          from urllib.parse import urlsplit
+
+          url = os.environ.get("WEBHOOK_URL", "").strip()
+          source = os.environ["SOURCE"]
+          try:
+              parts = urlsplit(url)
+              valid = (parts.scheme == "https" and parts.hostname == "lolka.app"
+                       and parts.netloc == "lolka.app"
+                       and parts.path.startswith("/api/webhooks/")
+                       and not parts.query and not parts.fragment
+                       and len(parts.path.strip("/").split("/")) == 4)
+          except ValueError:
+              valid = False
+          if not valid:
+              raise SystemExit("Missing secret or unexpected Lolka webhook URL format.")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          body = json.dumps({"content": f"✅ MirzaPROGames — {source}: тест подключения. Автоматическая рассылка пока отключена."}).encode("utf-8")
+          request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "User-Agent": "MirzaPROGames-News/1.0"}, method="POST")
+          try:
+              with urllib.request.build_opener(NoRedirect).open(request, timeout=25) as response:
+                  status = response.status
+                  if status not in (200, 204):
+                      raise SystemExit(f"Unexpected HTTP status: {status}")
+                  print(f"{source}: test message accepted (HTTP {status})")
+          except urllib.error.HTTPError as exc:
+              raise SystemExit(f"{source}: HTTP {exc.code}") from None
+          except Exception:
+              raise SystemExit(f"{source}: connection failed") from None
+          PY
