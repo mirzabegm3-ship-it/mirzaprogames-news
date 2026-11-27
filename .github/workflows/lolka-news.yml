@@ -1,0 +1,45 @@
+name: Lolka automatic news
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: lolka-automatic-news
+  cancel-in-progress: false
+jobs:
+  publish:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - source: blitz
+            secret_name: LOLKA_BLITZ_WEBHOOK
+          - source: steam
+            secret_name: LOLKA_STEAM_WEBHOOK
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install parser
+        run: python -m pip install beautifulsoup4==4.13.4
+      - name: Validate Python
+        run: python -m py_compile news.py publish_lolka.py
+      - name: Configure state commits
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git pull --ff-only origin main
+          git push --dry-run origin HEAD:main
+      - name: Publish new announcements only
+        env:
+          WEBHOOK_URL: ${{ secrets[matrix.secret_name] }}
+          NEWS_SOURCE: ${{ matrix.source }}
+        run: python publish_lolka.py --source "$NEWS_SOURCE"
