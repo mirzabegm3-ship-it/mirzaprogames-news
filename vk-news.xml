@@ -1,11 +1,11 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:atom="http://www.w3.org/2005/Atom" version="2.0">
   <channel>
     <title>MirzaPROGames — новости</title>
     <link>https://github.com/mirzabegm3-ship-it/mirzaprogames-news</link>
     <description>Новости Tanks Blitz и Steam, подготовленные для сообщества MirzaPROGames.</description>
     <language>ru</language>
-    <atom:link href="https://raw.githubusercontent.com/mirzabegm3-ship-it/mirzaprogames-news/main/vk-news.xml" rel="self" type="application/rss+xml"/>
+    <atom:link href="https://raw.githubusercontent.com/mirzabegm3-ship-it/mirzaprogames-news/main/vk-news.xml" rel="self" type="application/rss+xml" />
     <item>
       <title>MirzaPROGames — проверка новостной ленты</title>
       <link>https://github.com/mirzabegm3-ship-it/mirzaprogames-news/commit/a15c303740b417d7e48af3e78e2bbd9d0b7aff2f</link>
