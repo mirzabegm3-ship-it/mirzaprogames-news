@@ -1,6 +1,11 @@
 name: VK access test
 on:
   workflow_dispatch:
+    inputs:
+      publish_test:
+        description: 'Publish one visible test post to VK community'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -8,9 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Verify VK wall permission without posting
+      - name: Verify VK token and optionally publish one test post
         env:
           VK_ACCESS_TOKEN: ${{ secrets.VK_ACCESS_TOKEN }}
+          PUBLISH_TEST: ${{ inputs.publish_test }}
         run: |
           python3 - <<'PY'
           import os, json, urllib.request, urllib.parse, urllib.error
@@ -38,8 +44,12 @@ jobs:
           if not isinstance(rights, dict) or not (rights.get("mask", 0) & 8192 or any(p.get("name") == "wall" for p in rights.get("permissions", []))):
               raise SystemExit("Token lacks wall permission.")
           print("Community token accepted; wall permission confirmed.")
-          result = call("wall.get", owner_id=-228623502, count=1)
-          if not isinstance(result, dict):
-              raise SystemExit("Unexpected wall.get response.")
-          print("MirzaPROGames wall is readable. No posts created.")
+          if os.environ.get("PUBLISH_TEST", "").lower() == "true":
+              result = call("wall.post", owner_id=-228623502, from_group=1,
+                            message="✅ MirzaPROGames — тест подключения автоматических новостей. Рассылка в ВК пока не включена.")
+              if not isinstance(result, dict) or not result.get("post_id"):
+                  raise SystemExit("Unexpected wall.post response.")
+              print("Test post created. Post ID:", result["post_id"])
+          else:
+              print("Permission check passed. No posts created. Publishing not yet verified.")
           PY
