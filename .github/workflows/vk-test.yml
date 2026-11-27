@@ -1,0 +1,45 @@
+name: VK access test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify VK wall permission without posting
+        env:
+          VK_ACCESS_TOKEN: ${{ secrets.VK_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.parse, urllib.error
+          token = os.environ.get("VK_ACCESS_TOKEN", "").strip()
+          if not token:
+              raise SystemExit("Missing VK_ACCESS_TOKEN secret.")
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          def call(method, **params):
+              body = urllib.parse.urlencode(dict(params, access_token=token, v="5.199")).encode()
+              req = urllib.request.Request("https://api.vk.com/method/" + method, data=body, method="POST")
+              try:
+                  with urllib.request.build_opener(NoRedirect).open(req, timeout=25) as r:
+                      result = json.load(r)
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"{method}: HTTP {e.code}") from None
+              except Exception:
+                  raise SystemExit(f"{method}: connection or response error") from None
+              if "error" in result:
+                  code = result["error"].get("error_code", "unknown")
+                  raise SystemExit(f"{method}: VK API error {code}")
+              return result.get("response")
+          rights = call("groups.getTokenPermissions")
+          if not isinstance(rights, dict) or not (rights.get("mask", 0) & 8192 or any(p.get("name") == "wall" for p in rights.get("permissions", []))):
+              raise SystemExit("Token lacks wall permission.")
+          print("Community token accepted; wall permission confirmed.")
+          result = call("wall.get", owner_id=-228623502, count=1)
+          if not isinstance(result, dict):
+              raise SystemExit("Unexpected wall.get response.")
+          print("MirzaPROGames wall is readable. No posts created.")
+          PY
