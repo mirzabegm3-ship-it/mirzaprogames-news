@@ -19,7 +19,7 @@ jobs:
           PUBLISH_TEST: ${{ inputs.publish_test }}
         run: |
           python3 - <<'PY'
-          import os, json, urllib.request, urllib.parse, urllib.error
+          import os, json, re, urllib.request, urllib.parse, urllib.error
           token = os.environ.get("VK_ACCESS_TOKEN", "").strip()
           if not token:
               raise SystemExit("Missing VK_ACCESS_TOKEN secret.")
@@ -55,12 +55,32 @@ jobs:
                       if any(word in msg for word in words):
                           hints.append(label)
                   print(f"{method}: VK error {code}; subcode {subcode}; hints: {', '.join(hints) or 'none'}", flush=True)
+                  # Report only known authorization phrases, never raw parameters or credentials.
+                  if "method is unavailable with group auth" in msg:
+                      print("VK detail: method is unavailable with group auth.")
+                  elif "invalid token type" in msg:
+                      print("VK detail: invalid token type.")
+                  elif "user authorization failed" in msg:
+                      print("VK detail: user authorization failed.")
+                  elif "group authorization failed" in msg:
+                      print("VK detail: group authorization failed.")
+                  elif "method is not available" in msg or "method is unavailable" in msg:
+                      print("VK detail: method unavailable for current authorization.")
+                  # Raw error text can include secrets; redact the actual token, token-like strings,
+                  # long opaque identifiers and URLs before logging one bounded line.
+                  safe = str(error.get("error_msg", "")).replace(token, "[redacted]")
+                  safe = safe.replace(urllib.parse.quote(token, safe=""), "[redacted]")
+                  safe = re.sub(r"https?://\S+", "[url]", safe)
+                  safe = re.sub(r"vk\d+\.[\w.-]+|[A-Za-z0-9_-]{24,}", "[redacted]", safe)
+                  safe = " ".join(safe.split())[:250]
+                  print("VK error text:", safe, flush=True)
                   raise SystemExit(1)
               return result.get("response")
           rights = call("groups.getTokenPermissions")
           if not isinstance(rights, dict) or not (rights.get("mask", 0) & 8192 or any(p.get("name") == "wall" for p in rights.get("permissions", []))):
               raise SystemExit("Token lacks wall permission.")
           print("Community token accepted; wall permission confirmed.")
+          print("Target community ID: 228623502. API version: 5.199.")
           if os.environ.get("PUBLISH_TEST", "").lower() == "true":
               result = call("wall.post", owner_id=-228623502, from_group=1,
                             message="✅ MirzaPROGames — тест подключения автоматических новостей. Рассылка в ВК пока не включена.")
