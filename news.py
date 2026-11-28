@@ -46,6 +46,49 @@ def steam_news():
         raise ValueError("No Steam announcements found; check RSS format")
     return items
 
+
+def max_preview():
+    from urllib.parse import urljoin
+    soup = BeautifulSoup(download("https://max.ru/tanksblitz"), "html.parser")
+    found = {}
+    for a in soup.select("a[href]"):
+        url = urljoin("https://max.ru/tanksblitz", a["href"])
+        parts = urlsplit(url)
+        path = parts.path.strip("/").split("/")
+        title = " ".join(a.get_text(" ", strip=True).split())
+        if parts.hostname == "max.ru" and len(path) == 2 and path[0] == "tanksblitz" and title:
+            found[url] = {"title": title[:180], "url": url}
+    if not found:
+        raise ValueError("No public MAX post links found")
+    return list(found.values())
+
+def vk_preview():
+    import re
+    from urllib.parse import urljoin
+    soup = BeautifulSoup(download("https://vk.com/tanksblitz"), "html.parser")
+    found = {}
+    for a in soup.select("a[href]"):
+        url = urljoin("https://vk.com/", a["href"])
+        parts = urlsplit(url)
+        if parts.hostname in {"vk.com", "m.vk.com"} and re.fullmatch(r"/wall-\d+_\d+", parts.path):
+            found[parts.path] = {"url": "https://vk.com" + parts.path}
+    if not found:
+        raise ValueError("No public VK wall links found")
+    return list(found.values())
+
+def sales_preview():
+    root = ET.fromstring(download("https://store.steampowered.com/feeds/news/collection/sales/?l=russian"))
+    items = []
+    for item in root.findall("./channel/item"):
+        title = (item.findtext("title") or "").strip()
+        url = (item.findtext("link") or "").strip()
+        if title and urlsplit(url).hostname in {"store.steampowered.com", "steamcommunity.com"}:
+            items.append({"title": title, "url": url})
+    if not items:
+        raise ValueError("No Steam sale announcements found")
+    return items
+
+
 def main():
     parser = argparse.ArgumentParser(description="Preview news by source")
     parser.add_argument("--source", choices=["blitz", "steam", "all"], default="all")
@@ -60,6 +103,19 @@ def main():
         except Exception as exc:
             failed = True
             print(f"{name}: {type(exc).__name__}")
+    # Probe new sources only in manual preview, never in live publishers.
+    probes = []
+    if args.source in {"blitz", "all"}:
+        probes.extend([("MAX", max_preview), ("VK", vk_preview)])
+    if args.source in {"steam", "all"}:
+        probes.append(("Steam sales", sales_preview))
+    for name, reader in probes:
+        try:
+            items = reader()
+            print(json.dumps({"probe": name, "count": len(items), "preview": items[:3]}, ensure_ascii=False))
+        except Exception as exc:
+            print(f"{name}: probe failed ({type(exc).__name__})")
+            failed = True
     print("Preview only. No messages sent to VK or Lolka.")
     if failed:
         raise SystemExit(1)
