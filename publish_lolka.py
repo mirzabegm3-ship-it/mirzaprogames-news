@@ -57,7 +57,7 @@ def main():
         valid = False
     if not valid:
         raise SystemExit("Missing or invalid Lolka webhook secret.")
-    path = Path("state") / (args.source + ".json")
+    path = Path("state") / (("blitz-max" if args.source == "blitz" else args.source) + ".json")
     items = list({key(item): item for item in reader()}.items())
     if not items:
         raise SystemExit("No news returned; state unchanged.")

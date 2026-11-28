@@ -22,7 +22,7 @@ def main():
     failed = False
     now = format_datetime(datetime.now(timezone.utc), usegmt=True)
     for source, name, reader in [
-        ("blitz", "Tanks Blitz", blitz_news), ("steam", "Steam", steam_news)
+        ("blitz_max", "Tanks Blitz", blitz_news), ("steam", "Steam", steam_news)
     ]:
         try:
             items = list({x["id"]: x for x in reader()}.values())

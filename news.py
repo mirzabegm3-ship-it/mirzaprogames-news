@@ -6,7 +6,6 @@ import xml.etree.ElementTree as ET
 from bs4 import BeautifulSoup
 from urllib.parse import urlsplit
 
-BLITZ = "https://t.me/s/tanks_blitz_official"
 STEAM = "https://store.steampowered.com/feeds/news/collection/steam/?l=russian"
 
 def download(url):
@@ -18,21 +17,10 @@ def download(url):
     return data
 
 def blitz_news():
-    soup = BeautifulSoup(download(BLITZ), "html.parser")
-    items = []
-    for post in soup.select(".tgme_widget_message[data-post]"):
-        ident = post.get("data-post", "")
-        if not ident.startswith("tanks_blitz_official/") or not ident.split("/")[-1].isdigit():
-            continue
-        body = post.select_one(".tgme_widget_message_text")
-        if not body:
-            continue
-        title = " ".join(body.get_text(" ", strip=True).split())[:140]
-        if title:
-            items.append({"id": "blitz:" + ident, "title": title, "url": "https://t.me/" + ident})
-    if not items:
-        raise ValueError("No Blitz text posts found; check source markup")
-    return list(reversed(items))
+    # MAX is the sole active Blitz source; no cross-platform duplicates.
+    items = max_preview()
+    return [{"id": "blitz:max:" + item["url"].rsplit("/", 1)[-1],
+             "title": item["title"], "url": item["url"]} for item in items]
 
 def steam_news():
     root = ET.fromstring(download(STEAM))
@@ -70,6 +58,7 @@ def max_preview():
         path = parts.path.strip("/").split("/")
         title = " ".join(a.get_text(" ", strip=True).split())
         if parts.hostname == "max.ru" and len(path) == 2 and path[0] == "tanksblitz" and title:
+            url = parts._replace(query="", fragment="").geturl()
             found[url] = {"title": title[:180], "url": url}
     if not found:
         raise ValueError("No public MAX post links found")
@@ -119,7 +108,8 @@ def main():
     # Probe new sources only in manual preview, never in live publishers.
     probes = []
     if args.source in {"blitz", "all"}:
-        probes.extend([("MAX", max_preview), ("VK", vk_preview)])
+        # MAX is already checked by blitz_news; VK is not an active source.
+        pass
     if args.source in {"steam", "all"}:
         probes.append(("Steam sales", sales_preview))
     for name, reader in probes:
