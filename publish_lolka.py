@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-from news import blitz_news, steam_news
+from news import blitz_news, steam_news, article_image
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -27,7 +27,14 @@ def save_state(path, seen):
 
 def publish(url, name, item):
     title = item["title"].replace("@", "@\u200b")
-    data = json.dumps({"content": f"📰 {name}\n{title}\n{item['url']}"}).encode("utf-8")
+    payload = {"content": f"📰 {name}\n{title}\n{item['url']}"}
+    image = article_image(item)
+    if image and urlsplit(image).scheme == "https":
+        payload["embeds"] = [{"image": {"url": image}}]
+        print(f"{name}: original image included in request.")
+    else:
+        print(f"{name}: no original image found; sending source link.")
+    data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers={
         "Content-Type": "application/json",
         "User-Agent": "MirzaPROGames-News/1.0",
