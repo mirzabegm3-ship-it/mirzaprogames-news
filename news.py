@@ -44,7 +44,20 @@ def steam_news():
             items.append({"id": "steam:" + url, "title": title, "url": url})
     if not items:
         raise ValueError("No Steam announcements found; check RSS format")
-    return items
+    # Keep the original platform feed; include only platform-wide sale announcements
+    # from the additional collection, not publisher or individual-game promotions.
+    try:
+        for sale in sales_preview():
+            parts = urlsplit(sale["url"])
+            if parts.hostname != "store.steampowered.com":
+                continue
+            if not parts.path.startswith("/news/app/593110/view/"):
+                continue
+            canonical = parts._replace(query="", fragment="").geturl()
+            items.append({"id": "steam:" + canonical, "title": sale["title"], "url": canonical})
+    except Exception as exc:
+        print(f"Steam sales: supplemental feed unavailable ({type(exc).__name__})")
+    return list({item["id"]: item for item in items}.values())
 
 
 def max_preview():
