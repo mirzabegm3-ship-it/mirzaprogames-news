@@ -29,7 +29,7 @@ def steam_news():
         title = (item.findtext("title") or "").strip()
         url = (item.findtext("link") or "").strip()
         if title and urlsplit(url).hostname in {"store.steampowered.com", "steamcommunity.com"}:
-            items.append({"id": "steam:" + url, "title": title, "url": url})
+            items.append({"id": "steam:" + url, "title": title, "url": url, "image": rss_image(item, url)})
     if not items:
         raise ValueError("No Steam announcements found; check RSS format")
     # Keep the original platform feed; include only platform-wide sale announcements
@@ -42,7 +42,7 @@ def steam_news():
             if not parts.path.startswith("/news/app/593110/view/"):
                 continue
             canonical = parts._replace(query="", fragment="").geturl()
-            items.append({"id": "steam:" + canonical, "title": sale["title"], "url": canonical})
+            items.append({"id": "steam:" + canonical, "title": sale["title"], "url": canonical, "image": sale.get("image")})
     except Exception as exc:
         print(f"Steam sales: supplemental feed unavailable ({type(exc).__name__})")
     return list({item["id"]: item for item in items}.values())
@@ -85,11 +85,46 @@ def sales_preview():
         title = (item.findtext("title") or "").strip()
         url = (item.findtext("link") or "").strip()
         if title and urlsplit(url).hostname in {"store.steampowered.com", "steamcommunity.com"}:
-            items.append({"title": title, "url": url})
+            items.append({"title": title, "url": url, "image": rss_image(item, url)})
     if not items:
         raise ValueError("No Steam sale announcements found")
     return items
 
+
+def article_image(item):
+    """Find an original article image, never substitute a generic logo."""
+    from urllib.parse import urljoin
+    if item.get("image"):
+        return item["image"]
+    try:
+        soup = BeautifulSoup(download(item["url"]), "html.parser")
+        for selector in ('meta[property="og:image"]', 'meta[name="twitter:image"]'):
+            for tag in soup.select(selector):
+                raw = tag.get("content", "").strip()
+                if not raw:
+                    continue
+                url = urljoin(item["url"], raw)
+                parts = urlsplit(url)
+                low = parts.path.lower()
+                if parts.scheme == "https" and parts.hostname and not any(x in low for x in ("logo", "avatar", "favicon", "default", "placeholder")):
+                    return url
+    except Exception as exc:
+        print(f"Article image unavailable ({type(exc).__name__})")
+    return None
+
+def rss_image(item, url):
+    from urllib.parse import urljoin
+    for child in item:
+        kind = child.tag.rsplit("}", 1)[-1]
+        if kind not in ("enclosure", "content", "thumbnail"):
+            continue
+        raw = child.get("url", "")
+        mime = child.get("type", "")
+        if raw and (mime.startswith("image/") or child.get("medium") == "image" or kind == "thumbnail"):
+            candidate = urljoin(url, raw)
+            if urlsplit(candidate).scheme == "https":
+                return candidate
+    return None
 
 def main():
     parser = argparse.ArgumentParser(description="Preview news by source")
@@ -101,6 +136,8 @@ def main():
     for name, reader in selected:
         try:
             items = list({item["id"]: item for item in reader()}.values())
+            for item in items[:2]:
+                item["image"] = article_image(item)
             print(json.dumps({"source": name, "count": len(items), "preview": items[:5]}, ensure_ascii=False))
         except Exception as exc:
             failed = True

@@ -1,16 +1,19 @@
 """Refresh VK RSS without using VK credentials."""
 import hashlib
+from html import escape
 import json
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path
 import xml.etree.ElementTree as ET
-from news import blitz_news, steam_news
+from news import blitz_news, steam_news, article_image
 
 FEED = Path("vk-news.xml")
 STATE = Path("state/vk-rss.json")
 ATOM = "http://www.w3.org/2005/Atom"
 ET.register_namespace("atom", ATOM)
+MEDIA = "http://search.yahoo.com/mrss/"
+ET.register_namespace("media", MEDIA)
 
 def main():
     root = ET.parse(FEED)
@@ -44,7 +47,15 @@ def main():
             ET.SubElement(entry, "title").text = f"{name} — {item['title']}"
             ET.SubElement(entry, "link").text = item["url"]
             ET.SubElement(entry, "guid", {"isPermaLink": "false"}).text = hashlib.sha256(item["id"].encode()).hexdigest()
-            ET.SubElement(entry, "description").text = item["title"]
+            image = article_image(item)
+            description = escape(item["title"])
+            if image:
+                ET.SubElement(entry, f"{{{MEDIA}}}content", {"url": image, "medium": "image"})
+                description += '<br/><img src="' + escape(image, quote=True) + '" alt=""/>'
+                print(f"{name}: image included")
+            else:
+                print(f"{name}: no original image found")
+            ET.SubElement(entry, "description").text = description
             ET.SubElement(entry, "pubDate").text = now
             pos = next((i for i, child in enumerate(channel) if child.tag == "item"), len(channel))
             channel.insert(pos, entry)
