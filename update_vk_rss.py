@@ -74,8 +74,12 @@ def main():
                     channel.remove(entry)
         for entry in channel.findall("item")[100:]:
             channel.remove(entry)
+    # VK's RSS article importer may interpret UTF-8 title bytes as Windows-1251.
+    # XML numeric character references preserve the text even through that decoding.
+    if changed or not FEED.read_bytes().isascii():
         ET.indent(root, space="  ")
-        root.write(FEED, encoding="utf-8", xml_declaration=True)
+        data = ET.tostring(root.getroot(), encoding="us-ascii", xml_declaration=True)
+        FEED.write_bytes(data.replace(b"encoding='us-ascii'", b"encoding='utf-8'", 1))
     if failed:
         print("At least one source failed; successful updates are retained.")
         return 1
