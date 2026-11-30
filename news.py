@@ -22,7 +22,7 @@ def blitz_news():
     return [{"id": "blitz:max:" + item["url"].rsplit("/", 1)[-1],
              "title": item["title"], "url": item["url"]} for item in items]
 
-def steam_news():
+def steam_news(strict=False):
     root = ET.fromstring(download(STEAM))
     items = []
     for item in root.findall("./channel/item"):
@@ -32,20 +32,148 @@ def steam_news():
             items.append({"id": "steam:" + url, "title": title, "url": url, "image": rss_image(item, url)})
     if not items:
         raise ValueError("No Steam announcements found; check RSS format")
-    # Keep the original platform feed; include only platform-wide sale announcements
-    # from the additional collection, not publisher or individual-game promotions.
-    try:
-        for sale in sales_preview():
-            parts = urlsplit(sale["url"])
-            if parts.hostname != "store.steampowered.com":
-                continue
-            if not parts.path.startswith("/news/app/593110/view/"):
-                continue
-            canonical = parts._replace(query="", fragment="").geturl()
-            items.append({"id": "steam:" + canonical, "title": sale["title"], "url": canonical, "image": sale.get("image")})
-    except Exception as exc:
-        print(f"Steam sales: supplemental feed unavailable ({type(exc).__name__})")
+    # Preserve original IDs so previously published platform news stay deduplicated.
+    known_urls = {urlsplit(item["url"])._replace(query="", fragment="").geturl() for item in items}
+    for name, reader in (("Steam sales", sales_preview),
+                         ("Steam game announcements", game_announcements),
+                         ("Steam catalog", steam_catalog)):
+        try:
+            entries = reader()
+            if strict and not entries:
+                raise ValueError(f"{name}: empty source")
+            for entry in entries:
+                if "id" not in entry:
+                    canonical = urlsplit(entry["url"])._replace(query="", fragment="").geturl()
+                    if canonical in known_urls:
+                        continue
+                    known_urls.add(canonical)
+                    entry = {**entry, "id": "steam:" + canonical, "url": canonical}
+                items.append(entry)
+        except Exception as exc:
+            print(f"{name}: supplemental source unavailable ({type(exc).__name__})")
+            if strict:
+                raise
+    import re
+    for i, entry in enumerate(items):
+        if entry["id"].startswith("steam:catalog:"):
+            continue  # catalog entries already carry regional status
+        match = re.match(r"^/news/app/(\d+)/view/", urlsplit(entry["url"]).path)
+        if match and match.group(1) != "593110":
+            items[i] = annotate_regions(entry, int(match.group(1)))
     return list({item["id"]: item for item in items}.values())
+
+
+def game_announcements():
+    """Game announcements surfaced in Steam's featured public news feed."""
+    import re
+    root = ET.fromstring(download(
+        "https://store.steampowered.com/feeds/news/collection/featured/?l=russian"))
+    entries = []
+    for item in root.findall("./channel/item"):
+        title = (item.findtext("title") or "").strip()
+        url = (item.findtext("link") or "").strip()
+        parts = urlsplit(url)
+        if (title and parts.hostname == "store.steampowered.com"
+                and re.match(r"^/news/app/\d+/view/\d+/?$", parts.path)):
+            entries.append({"title": title, "url": url, "image": rss_image(item, url)})
+    return entries
+
+
+def regional_status(appid, cc):
+    """Regional storefront evidence, not a guarantee of account-level checkout."""
+    return _regional_status(appid, cc)
+
+
+from functools import lru_cache
+
+@lru_cache(maxsize=512)
+def _regional_status(appid, cc):
+    try:
+        payload = json.loads(download(
+            f"https://store.steampowered.com/api/appdetails?appids={appid}&cc={cc}&l=russian"))
+        result = payload.get(str(appid), {})
+        if result.get("success") is not True:
+            return "доступность не подтверждена"
+        data = result.get("data") or {}
+        if not isinstance(data, dict) or not data:
+            return "доступность не подтверждена"
+        if (data.get("release_date") or {}).get("coming_soon"):
+            return "страница доступна, релиз впереди"
+        price = data.get("price_overview") or {}
+        expected = {"ru": "RUB", "kz": "KZT"}[cc]
+        if price.get("currency") == expected and isinstance(price.get("final"), int):
+            amount = price.get("final_formatted") or f"{price['final']/100:.2f} {expected}"
+            percent = price.get("discount_percent")
+            discount = f", скидка {percent}%" if isinstance(percent, int) and percent > 0 else ""
+            return f"есть предложение — {amount}{discount}"
+        if data.get("is_free") is True:
+            return "бесплатная игра, страница доступна"
+        return "страница доступна, покупка не подтверждена"
+    except Exception:
+        return "не удалось проверить"
+
+
+def annotate_regions(entry, appid):
+    statuses = [f"{label}: {regional_status(appid, cc)}"
+                for cc, label in (("ru", "Россия"), ("kz", "Казахстан"))]
+    return {**entry, "title": entry["title"] + " | " + "; ".join(statuses)}
+
+
+def steam_catalog():
+    """Combine featured store offers from Russia and Kazakhstan by app and category."""
+    regions = (("ru", "Россия"), ("kz", "Казахстан"))
+    categories = (("specials", "Скидка"),
+                  ("coming_soon", "Скоро выйдет"),
+                  ("new_releases", "Новый релиз"))
+    grouped = {}
+    # Require both regional requests to succeed so a temporary outage cannot
+    # create a false regional availability change and duplicate sale posts.
+    for cc, region in regions:
+        data = json.loads(download(
+            f"https://store.steampowered.com/api/featuredcategories/?cc={cc}&l=russian"))
+        for category, label in categories:
+            bucket = data.get(category)
+            if not isinstance(bucket, dict) or not isinstance(bucket.get("items"), list):
+                raise ValueError(f"Steam catalog: category missing: {cc}/{category}")
+            for game in bucket["items"]:
+                appid = game.get("id")
+                name = game.get("name")
+                if game.get("type") != 0 or not isinstance(appid, int) or not name:
+                    continue
+                percent = game.get("discount_percent")
+                if category == "specials" and (
+                    not isinstance(percent, int) or not 0 < percent <= 100
+                ):
+                    continue
+                image = game.get("large_capsule_image") or game.get("small_capsule_image")
+                if not isinstance(image, str) or urlsplit(image).scheme != "https":
+                    image = None
+                key = (category, appid)
+                entry = grouped.setdefault(key, {
+                    "id": f"steam:catalog:{category}:{appid}",
+                    "title": f"{label}: {name}",
+                    "url": f"https://store.steampowered.com/app/{appid}/",
+                    "image": image,
+                    "regions": {},
+                })
+                if not entry["image"] and image:
+                    entry["image"] = image
+                entry["regions"][cc] = (percent, game.get("final_price"), game.get("currency"))
+    entries = []
+    for (category, appid), entry in grouped.items():
+        offers = entry.pop("regions")
+        if category == "specials":
+            details = [f"{region}: {offers[cc][0]}%" for cc, region in regions if cc in offers]
+            entry["title"] += " — " + "; ".join(details)
+            # One combined offer per game; unchanged offers have stable IDs.
+            entry["id"] += ":" + ":".join(
+                f"{cc}:{offers[cc][0]}:{offers[cc][1]}:{offers[cc][2]}"
+                for cc, _ in regions if cc in offers)
+        else:
+            entry["title"] += " — " + ", ".join(
+                region for cc, region in regions if cc in offers)
+        entries.append(annotate_regions(entry, appid))
+    return entries
 
 
 def max_preview():
@@ -148,7 +276,9 @@ def main():
         # MAX is already checked by blitz_news; VK is not an active source.
         pass
     if args.source in {"steam", "all"}:
-        probes.append(("Steam sales", sales_preview))
+        probes.extend((("Steam sales", sales_preview),
+                       ("Steam game announcements", game_announcements),
+                       ("Steam catalog", steam_catalog)))
     for name, reader in probes:
         try:
             items = reader()

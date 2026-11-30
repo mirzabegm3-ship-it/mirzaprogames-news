@@ -28,20 +28,27 @@ def main():
         ("blitz_max", "Tanks Blitz", blitz_news), ("steam", "Steam", steam_news)
     ]:
         try:
-            items = list({x["id"]: x for x in reader()}.values())
+            bootstrap = source == "steam" and not state.get("steam_expanded_v1")
+            collected = steam_news(strict=bootstrap) if source == "steam" else reader()
+            items = list({x["id"]: x for x in collected}.values())
             if not items:
                 raise ValueError("Empty source")
         except Exception as exc:
             print(f"{name}: source failed ({type(exc).__name__})")
             failed = True
             continue
-        if source not in state:
-            state[source] = sorted(x["id"] for x in items)
+        if source not in state or bootstrap:
+            state[source] = sorted(set(state.get(source, [])) | {x["id"] for x in items})
+            if source == "steam":
+                state["steam_expanded_v1"] = True
             changed = True
-            print(f"{name}: baseline saved; no old posts added")
+            print(f"{name}: expanded baseline saved; no old posts added")
             continue
         seen = set(state[source])
         new = [x for x in reversed(items) if x["id"] not in seen]
+        # Cap each Steam refresh, leaving remaining entries unseen for later runs.
+        if source == "steam":
+            new = new[:10]
         for item in new:
             entry = ET.Element("item")
             ET.SubElement(entry, "title").text = f"{name} — {item['title']}"

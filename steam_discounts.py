@@ -8,7 +8,7 @@ from urllib.parse import urlencode, urlsplit
 
 from bs4 import BeautifulSoup
 
-from news import download
+from news import download, regional_status
 from publish_lolka import publish, webhook_url
 
 REGIONS = {"ru": ("Россия", "RUB"), "kz": ("Казахстан", "KZT")}
@@ -126,7 +126,11 @@ def send_pending(state, url):
         signature = {cc: [p["discount_percent"], p["final"]] for cc, p in prices.items()}
         if prices and signature != state["sent"].get(app):
             lines = [title]
-            for cc, p in prices.items():
+            for cc in REGIONS:
+                if cc not in prices:
+                    lines.append(f"{REGIONS[cc][0]}: {regional_status(int(app), cc)}")
+                    continue
+                p = prices[cc]
                 original = p["initial_formatted"]
                 final = p["final_formatted"] or ("Бесплатно" if p["final"] == 0 else "")
                 lines.append(f'{REGIONS[cc][0]}: −{p["discount_percent"]}% · {original} → {final}')

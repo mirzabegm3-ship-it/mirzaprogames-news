@@ -1,0 +1,42 @@
+name: Steam expanded preview
+on:
+  push:
+    branches: [steam-expanded-preview]
+  pull_request:
+    branches: [main]
+    paths:
+      - news.py
+      - .github/workflows/steam-expanded-preview.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/steam-expanded-preview' || github.head_ref == 'steam-expanded-preview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install beautifulsoup4
+      - run: python -m py_compile news.py
+      - name: Check live Steam sources and category counts
+        run: |
+          python - <<'PY'
+          import news
+          for name, reader in [('Steam sales', news.sales_preview), ('Game announcements', news.game_announcements), ('Store catalog', news.steam_catalog)]:
+              items = reader()
+              print(name, len(items))
+              assert items, f'{name}: no items returned'
+              for item in items[:3]:
+                  print(item['title'], item['url'])
+          catalog = news.steam_catalog()
+          for category in ('specials', 'coming_soon', 'new_releases'):
+              assert any(i['id'].startswith(f'steam:catalog:{category}:') for i in catalog), f'Missing category: {category}'
+          items = news.steam_news()
+          assert len(items) == len({i['id'] for i in items})
+          print('Combined unique items:', len(items))
+          PY
+      - run: python news.py --source steam

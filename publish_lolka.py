@@ -69,17 +69,27 @@ def main():
     name, reader = {"blitz": ("Tanks Blitz", blitz_news), "steam": ("Steam", steam_news)}[args.source]
     url = webhook_url()
     path = Path("state") / (("blitz-max" if args.source == "blitz" else args.source) + ".json")
-    items = list({key(item): item for item in reader()}.items())
-    if not items:
-        raise SystemExit("No news returned; state unchanged.")
-    if not path.exists():
-        save_state(path, {ident for ident, _ in items})
-        print(f"{name}: initialized baseline; no old news published.")
-        return
-    previous = json.loads(path.read_text(encoding="utf-8"))
+    marker = hashlib.sha256(b"steam-expanded-baseline-v1").hexdigest()
+    exists = path.exists()
+    previous = json.loads(path.read_text(encoding="utf-8")) if exists else []
     if not isinstance(previous, list) or not all(isinstance(x, str) and len(x) == 64 for x in previous):
         raise SystemExit("Invalid state file; refusing to publish.")
     seen = set(previous)
+    bootstrap = args.source == "steam" and marker not in seen
+    collected = steam_news(strict=bootstrap) if args.source == "steam" else reader()
+    if args.source == "steam":
+        # Regional discounts already have a dedicated Lolka workflow.
+        collected = [x for x in collected if not x["id"].startswith("steam:catalog:specials:")]
+    items = list({key(item): item for item in collected}.items())
+    if not items:
+        raise SystemExit("No news returned; state unchanged.")
+    if not exists or bootstrap:
+        seen.update(ident for ident, _ in items)
+        if args.source == "steam":
+            seen.add(marker)
+        save_state(path, seen)
+        print(f"{name}: initialized expanded baseline; no old news published.")
+        return
     pending = [(ident, item) for ident, item in reversed(items) if ident not in seen]
     print(f"{name}: {len(pending)} unseen news items.")
     for ident, item in pending[:5]:
