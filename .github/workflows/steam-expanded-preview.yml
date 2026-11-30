@@ -1,18 +1,20 @@
 name: Steam expanded preview
 on:
   push:
-    branches: [steam-expanded-preview]
+    branches: [steam-expanded-preview, steam-vk-major-lolka-categories]
   pull_request:
     branches: [main]
     paths:
       - news.py
+      - publish_lolka.py
+      - update_vk_rss.py
       - .github/workflows/steam-expanded-preview.yml
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   preview:
-    if: github.ref == 'refs/heads/steam-expanded-preview' || github.head_ref == 'steam-expanded-preview'
+    if: github.ref == 'refs/heads/steam-expanded-preview' || github.head_ref == 'steam-expanded-preview' || github.ref == 'refs/heads/steam-vk-major-lolka-categories' || github.head_ref == 'steam-vk-major-lolka-categories'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -21,7 +23,22 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install beautifulsoup4
-      - run: python -m py_compile news.py
+      - run: python -m py_compile news.py publish_lolka.py update_vk_rss.py
+      - name: Check major release list and category labels without publishing
+        run: |
+          python - <<'PY'
+          import news
+          from publish_lolka import steam_category
+          items = news.steam_major_releases()
+          assert items and len(items) <= 40
+          assert len(items) == len({i['id'] for i in items})
+          assert all(i['id'].startswith(('steam:catalog:new_releases:', 'steam:catalog:coming_soon:')) for i in items)
+          for item in items:
+              assert 'Россия:' in item['title'] and 'Казахстан:' in item['title']
+              print(item['title'])
+          for item, expected in [({'id': 'steam:catalog:new_releases:1'}, 'Релиз'), ({'id': 'steam:catalog:coming_soon:1'}, 'Скоро'), ({'id': 'steam:catalog:specials:1'}, 'Скидка'), ({'category': 'sale'}, 'Распродажа'), ({'category': 'game_news'}, 'Анонсы'), ({}, 'Новости')]:
+              assert expected in steam_category(item)
+          PY
       - name: Check live Steam sources and category counts
         run: |
           python - <<'PY'

@@ -25,9 +25,26 @@ def save_state(path, seen):
     subprocess.run(["git", "commit", "-m", f"Update {path.stem} news state"], check=True)
     subprocess.run(["git", "push", "origin", "HEAD"], check=True)
 
+def steam_category(item):
+    ident = item.get("id", "")
+    if ident.startswith("steam:catalog:new_releases:"):
+        return "🎮 Релиз Steam"
+    if ident.startswith("steam:catalog:coming_soon:"):
+        return "📅 Скоро выйдет в Steam"
+    if ident.startswith("steam:catalog:specials:"):
+        return "🏷️ Скидка Steam"
+    if item.get("category") == "sale":
+        return "🔥 Распродажа Steam"
+    if item.get("category") == "game_news":
+        return "📢 Анонсы и новости игр Steam"
+    return "📰 Новости Steam"
+
+
 def publish(url, name, item):
     title = item["title"].replace("@", "@\u200b")
-    payload = {"content": f"📰 {name}\n{title}\n{item['url']}"}
+    heading = (steam_category(item) if name == "Steam" else
+               "🏷️ Скидки Steam" if name == "Скидки Steam" else f"📰 {name}")
+    payload = {"content": f"{heading}\n{title}\n{item['url']}"}
     image = article_image(item)
     if image and urlsplit(image).scheme == "https":
         payload["embeds"] = [{"image": {"url": image}}]
