@@ -68,37 +68,59 @@ def game_announcements():
 
 
 def steam_catalog():
-    """Featured store offers and releases; not a complete catalog crawl."""
-    data = json.loads(download(
-        "https://store.steampowered.com/api/featuredcategories/?cc=ru&l=russian"))
-    entries = []
-    for category, label in (("specials", "Скидка"),
-                            ("coming_soon", "Скоро выйдет"),
-                            ("new_releases", "Новый релиз")):
-        bucket = data.get(category)
-        if not isinstance(bucket, dict) or not isinstance(bucket.get("items"), list):
-            print(f"Steam catalog: category missing: {category}")
-            continue
-        for game in bucket["items"]:
-            appid = game.get("id")
-            name = game.get("name")
-            if game.get("type") != 0 or not isinstance(appid, int) or not name:
-                continue
-            url = f"https://store.steampowered.com/app/{appid}/"
-            image = game.get("large_capsule_image") or game.get("small_capsule_image")
-            if not isinstance(image, str) or urlsplit(image).scheme != "https":
-                image = None
-            identifier = f"steam:catalog:{category}:{appid}"
-            title = f"{label}: {name}"
-            if category == "specials":
-                percent = game.get("discount_percent")
-                if not isinstance(percent, int) or not 0 < percent <= 100:
+    """Combine featured store offers from Russia and Kazakhstan by app and category."""
+    regions = (("ru", "Россия"), ("kz", "Казахстан"))
+    categories = (("specials", "Скидка"),
+                  ("coming_soon", "Скоро выйдет"),
+                  ("new_releases", "Новый релиз"))
+    grouped = {}
+    # Require both regional requests to succeed so a temporary outage cannot
+    # create a false regional availability change and duplicate sale posts.
+    for cc, region in regions:
+        data = json.loads(download(
+            f"https://store.steampowered.com/api/featuredcategories/?cc={cc}&l=russian"))
+        for category, label in categories:
+            bucket = data.get(category)
+            if not isinstance(bucket, dict) or not isinstance(bucket.get("items"), list):
+                raise ValueError(f"Steam catalog: category missing: {cc}/{category}")
+            for game in bucket["items"]:
+                appid = game.get("id")
+                name = game.get("name")
+                if game.get("type") != 0 or not isinstance(appid, int) or not name:
                     continue
-                title += f" — скидка {percent}%"
-                # A changed discount or price is a distinct offer; unchanged offers
-                # keep their ID across runs. No guessed currency or expiry.
-                identifier += f":{percent}:{game.get('final_price')}"
-            entries.append({"id": identifier, "title": title, "url": url, "image": image})
+                percent = game.get("discount_percent")
+                if category == "specials" and (
+                    not isinstance(percent, int) or not 0 < percent <= 100
+                ):
+                    continue
+                image = game.get("large_capsule_image") or game.get("small_capsule_image")
+                if not isinstance(image, str) or urlsplit(image).scheme != "https":
+                    image = None
+                key = (category, appid)
+                entry = grouped.setdefault(key, {
+                    "id": f"steam:catalog:{category}:{appid}",
+                    "title": f"{label}: {name}",
+                    "url": f"https://store.steampowered.com/app/{appid}/",
+                    "image": image,
+                    "regions": {},
+                })
+                if not entry["image"] and image:
+                    entry["image"] = image
+                entry["regions"][cc] = (percent, game.get("final_price"), game.get("currency"))
+    entries = []
+    for (category, appid), entry in grouped.items():
+        offers = entry.pop("regions")
+        if category == "specials":
+            details = [f"{region}: {offers[cc][0]}%" for cc, region in regions if cc in offers]
+            entry["title"] += " — " + "; ".join(details)
+            # One combined offer per game; unchanged offers have stable IDs.
+            entry["id"] += ":" + ":".join(
+                f"{cc}:{offers[cc][0]}:{offers[cc][1]}:{offers[cc][2]}"
+                for cc, _ in regions if cc in offers)
+        else:
+            entry["title"] += " — " + ", ".join(
+                region for cc, region in regions if cc in offers)
+        entries.append(entry)
     return entries
 
 
