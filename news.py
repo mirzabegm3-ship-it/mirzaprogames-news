@@ -34,9 +34,9 @@ def steam_news(strict=False):
         raise ValueError("No Steam announcements found; check RSS format")
     # Preserve original IDs so previously published platform news stay deduplicated.
     known_urls = {urlsplit(item["url"])._replace(query="", fragment="").geturl() for item in items}
-    for name, reader in (("Steam sales", sales_preview),
-                         ("Steam game announcements", game_announcements),
-                         ("Steam catalog", steam_catalog)):
+    for name, reader, category in (("Steam sales", sales_preview, "sale"),
+                                   ("Steam game announcements", game_announcements, "game_news"),
+                                   ("Steam catalog", steam_catalog, None)):
         try:
             entries = reader()
             if strict and not entries:
@@ -45,9 +45,14 @@ def steam_news(strict=False):
                 if "id" not in entry:
                     canonical = urlsplit(entry["url"])._replace(query="", fragment="").geturl()
                     if canonical in known_urls:
+                        # A sales-feed match is more specific than general news.
+                        for previous in items:
+                            if urlsplit(previous["url"])._replace(query="", fragment="").geturl() == canonical:
+                                if category == "sale" or not previous.get("category"):
+                                    previous["category"] = category
                         continue
                     known_urls.add(canonical)
-                    entry = {**entry, "id": "steam:" + canonical, "url": canonical}
+                    entry = {**entry, "id": "steam:" + canonical, "url": canonical, "category": category}
                 items.append(entry)
         except Exception as exc:
             print(f"{name}: supplemental source unavailable ({type(exc).__name__})")
@@ -174,6 +179,48 @@ def steam_catalog():
                 region for cc, region in regions if cc in offers)
         entries.append(annotate_regions(entry, appid))
     return entries
+
+
+def steam_major_releases():
+    """Top ten positions in each official popular release list per region."""
+    import re
+    from urllib.parse import urlencode
+    grouped = {}
+    for cc in ("ru", "kz"):
+        for filter_name, category, label in (
+            ("popularnew", "new_releases", "Крупный релиз"),
+            ("popularcomingsoon", "coming_soon", "Ожидаемый крупный релиз"),
+        ):
+            query = urlencode({"cc": cc, "l": "russian", "filter": filter_name, "category1": 998})
+            soup = BeautifulSoup(download("https://store.steampowered.com/search/?" + query), "html.parser")
+            rows = soup.select("a.search_result_row")
+            if not rows:
+                raise ValueError(f"Steam popular list missing: {cc}/{filter_name}")
+            for row in rows[:10]:
+                match = re.fullmatch(r"App_(\d+)", row.get("data-ds-itemkey", ""))
+                title = row.select_one(".title")
+                if not match or not title or not title.get_text(strip=True):
+                    continue
+                appid = int(match.group(1))
+                cover = row.select_one(".search_capsule img[src]")
+                image = cover.get("src") if cover else None
+                if not image or urlsplit(image).scheme != "https":
+                    image = None
+                entry = grouped.setdefault((category, appid), {
+                    "id": f"steam:catalog:{category}:{appid}",
+                    "title": f"{label}: {title.get_text(strip=True)}",
+                    "url": f"https://store.steampowered.com/app/{appid}/",
+                    "image": image,
+                })
+                if not entry["image"] and image:
+                    entry["image"] = image
+    if not grouped:
+        raise ValueError("Steam popular lists contained no games")
+    # If the store lists an app as both newly released and upcoming across
+    # countries, prefer the actual release; preserve the per-country evidence.
+    return [annotate_regions(entry, appid)
+            for (category, appid), entry in grouped.items()
+            if category != "coming_soon" or ("new_releases", appid) not in grouped]
 
 
 def max_preview():
