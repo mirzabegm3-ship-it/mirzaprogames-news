@@ -48,6 +48,13 @@ def steam_news():
                 items.append(entry)
         except Exception as exc:
             print(f"{name}: supplemental source unavailable ({type(exc).__name__})")
+    import re
+    for i, entry in enumerate(items):
+        if entry["id"].startswith("steam:catalog:"):
+            continue  # catalog entries already carry regional status
+        match = re.match(r"^/news/app/(\d+)/view/", urlsplit(entry["url"]).path)
+        if match and match.group(1) != "593110":
+            items[i] = annotate_regions(entry, int(match.group(1)))
     return list({item["id"]: item for item in items}.values())
 
 
@@ -65,6 +72,46 @@ def game_announcements():
                 and re.match(r"^/news/app/\d+/view/\d+/?$", parts.path)):
             entries.append({"title": title, "url": url, "image": rss_image(item, url)})
     return entries
+
+
+def regional_status(appid, cc):
+    """Regional storefront evidence, not a guarantee of account-level checkout."""
+    return _regional_status(appid, cc)
+
+
+from functools import lru_cache
+
+@lru_cache(maxsize=512)
+def _regional_status(appid, cc):
+    try:
+        payload = json.loads(download(
+            f"https://store.steampowered.com/api/appdetails?appids={appid}&cc={cc}&l=russian"))
+        result = payload.get(str(appid), {})
+        if result.get("success") is not True:
+            return "доступность не подтверждена"
+        data = result.get("data") or {}
+        if not isinstance(data, dict) or not data:
+            return "доступность не подтверждена"
+        if (data.get("release_date") or {}).get("coming_soon"):
+            return "страница доступна, релиз впереди"
+        price = data.get("price_overview") or {}
+        expected = {"ru": "RUB", "kz": "KZT"}[cc]
+        if price.get("currency") == expected and isinstance(price.get("final"), int):
+            amount = price.get("final_formatted") or f"{price['final']/100:.2f} {expected}"
+            percent = price.get("discount_percent")
+            discount = f", скидка {percent}%" if isinstance(percent, int) and percent > 0 else ""
+            return f"есть предложение — {amount}{discount}"
+        if data.get("is_free") is True:
+            return "бесплатная игра, страница доступна"
+        return "страница доступна, покупка не подтверждена"
+    except Exception:
+        return "не удалось проверить"
+
+
+def annotate_regions(entry, appid):
+    statuses = [f"{label}: {regional_status(appid, cc)}"
+                for cc, label in (("ru", "Россия"), ("kz", "Казахстан"))]
+    return {**entry, "title": entry["title"] + " | " + "; ".join(statuses)}
 
 
 def steam_catalog():
@@ -120,7 +167,7 @@ def steam_catalog():
         else:
             entry["title"] += " — " + ", ".join(
                 region for cc, region in regions if cc in offers)
-        entries.append(entry)
+        entries.append(annotate_regions(entry, appid))
     return entries
 
 
