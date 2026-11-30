@@ -1,0 +1,44 @@
+name: Steam discounts to Lolka (RU and KZ)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - steam_discounts.py
+      - .github/workflows/steam-discounts.yml
+  schedule:
+    - cron: '19 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: steam-discounts-to-lolka
+  cancel-in-progress: false
+jobs:
+  discounts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: steam-discounts-state
+          path: .discount-state
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install beautifulsoup4==4.13.4
+      - name: Check offers and send new discounts
+        env:
+          WEBHOOK_URL: ${{ secrets.LOLKA_STEAM_WEBHOOK }}
+        run: python -u steam_discounts.py
+      - name: Save discount history and pending offers
+        if: always()
+        working-directory: .discount-state
+        run: |
+          if [ ! -f discounts.json ]; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add discounts.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'Checkpoint regional Steam discounts'
+          git push origin HEAD:refs/heads/steam-discounts-state

@@ -48,11 +48,7 @@ def publish(url, name, item):
     except Exception:
         raise SystemExit("Lolka connection failed") from None
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--source", choices=["blitz", "steam"], required=True)
-    args = parser.parse_args()
-    name, reader = {"blitz": ("Tanks Blitz", blitz_news), "steam": ("Steam", steam_news)}[args.source]
+def webhook_url():
     url = os.environ.get("WEBHOOK_URL", "").strip()
     try:
         parts = urlsplit(url)
@@ -64,6 +60,14 @@ def main():
         valid = False
     if not valid:
         raise SystemExit("Missing or invalid Lolka webhook secret.")
+    return url
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", choices=["blitz", "steam"], required=True)
+    args = parser.parse_args()
+    name, reader = {"blitz": ("Tanks Blitz", blitz_news), "steam": ("Steam", steam_news)}[args.source]
+    url = webhook_url()
     path = Path("state") / (("blitz-max" if args.source == "blitz" else args.source) + ".json")
     items = list({key(item): item for item in reader()}.items())
     if not items:
