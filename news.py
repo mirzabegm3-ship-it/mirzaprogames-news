@@ -22,7 +22,7 @@ def blitz_news():
     return [{"id": "blitz:max:" + item["url"].rsplit("/", 1)[-1],
              "title": item["title"], "url": item["url"]} for item in items]
 
-def steam_news():
+def steam_news(strict=False):
     root = ET.fromstring(download(STEAM))
     items = []
     for item in root.findall("./channel/item"):
@@ -38,7 +38,10 @@ def steam_news():
                          ("Steam game announcements", game_announcements),
                          ("Steam catalog", steam_catalog)):
         try:
-            for entry in reader():
+            entries = reader()
+            if strict and not entries:
+                raise ValueError(f"{name}: empty source")
+            for entry in entries:
                 if "id" not in entry:
                     canonical = urlsplit(entry["url"])._replace(query="", fragment="").geturl()
                     if canonical in known_urls:
@@ -48,6 +51,8 @@ def steam_news():
                 items.append(entry)
         except Exception as exc:
             print(f"{name}: supplemental source unavailable ({type(exc).__name__})")
+            if strict:
+                raise
     import re
     for i, entry in enumerate(items):
         if entry["id"].startswith("steam:catalog:"):
