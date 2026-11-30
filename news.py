@@ -32,20 +32,74 @@ def steam_news():
             items.append({"id": "steam:" + url, "title": title, "url": url, "image": rss_image(item, url)})
     if not items:
         raise ValueError("No Steam announcements found; check RSS format")
-    # Keep the original platform feed; include only platform-wide sale announcements
-    # from the additional collection, not publisher or individual-game promotions.
-    try:
-        for sale in sales_preview():
-            parts = urlsplit(sale["url"])
-            if parts.hostname != "store.steampowered.com":
-                continue
-            if not parts.path.startswith("/news/app/593110/view/"):
-                continue
-            canonical = parts._replace(query="", fragment="").geturl()
-            items.append({"id": "steam:" + canonical, "title": sale["title"], "url": canonical, "image": sale.get("image")})
-    except Exception as exc:
-        print(f"Steam sales: supplemental feed unavailable ({type(exc).__name__})")
+    # Preserve original IDs so previously published platform news stay deduplicated.
+    known_urls = {urlsplit(item["url"])._replace(query="", fragment="").geturl() for item in items}
+    for name, reader in (("Steam sales", sales_preview),
+                         ("Steam game announcements", game_announcements),
+                         ("Steam catalog", steam_catalog)):
+        try:
+            for entry in reader():
+                if "id" not in entry:
+                    canonical = urlsplit(entry["url"])._replace(query="", fragment="").geturl()
+                    if canonical in known_urls:
+                        continue
+                    known_urls.add(canonical)
+                    entry = {**entry, "id": "steam:" + canonical, "url": canonical}
+                items.append(entry)
+        except Exception as exc:
+            print(f"{name}: supplemental source unavailable ({type(exc).__name__})")
     return list({item["id"]: item for item in items}.values())
+
+
+def game_announcements():
+    """Game announcements surfaced in Steam's featured public news feed."""
+    import re
+    root = ET.fromstring(download(
+        "https://store.steampowered.com/feeds/news/collection/featured/?l=russian"))
+    entries = []
+    for item in root.findall("./channel/item"):
+        title = (item.findtext("title") or "").strip()
+        url = (item.findtext("link") or "").strip()
+        parts = urlsplit(url)
+        if (title and parts.hostname == "store.steampowered.com"
+                and re.match(r"^/news/app/\d+/view/\d+/?$", parts.path)):
+            entries.append({"title": title, "url": url, "image": rss_image(item, url)})
+    return entries
+
+
+def steam_catalog():
+    """Featured store offers and releases; not a complete catalog crawl."""
+    data = json.loads(download(
+        "https://store.steampowered.com/api/featuredcategories/?cc=ru&l=russian"))
+    entries = []
+    for category, label in (("specials", "Скидка"),
+                            ("coming_soon", "Скоро выйдет"),
+                            ("new_releases", "Новый релиз")):
+        bucket = data.get(category)
+        if not isinstance(bucket, dict) or not isinstance(bucket.get("items"), list):
+            print(f"Steam catalog: category missing: {category}")
+            continue
+        for game in bucket["items"]:
+            appid = game.get("id")
+            name = game.get("name")
+            if game.get("type") != 0 or not isinstance(appid, int) or not name:
+                continue
+            url = f"https://store.steampowered.com/app/{appid}/"
+            image = game.get("large_capsule_image") or game.get("small_capsule_image")
+            if not isinstance(image, str) or urlsplit(image).scheme != "https":
+                image = None
+            identifier = f"steam:catalog:{category}:{appid}"
+            title = f"{label}: {name}"
+            if category == "specials":
+                percent = game.get("discount_percent")
+                if not isinstance(percent, int) or not 0 < percent <= 100:
+                    continue
+                title += f" — скидка {percent}%"
+                # A changed discount or price is a distinct offer; unchanged offers
+                # keep their ID across runs. No guessed currency or expiry.
+                identifier += f":{percent}:{game.get('final_price')}"
+            entries.append({"id": identifier, "title": title, "url": url, "image": image})
+    return entries
 
 
 def max_preview():
@@ -148,7 +202,9 @@ def main():
         # MAX is already checked by blitz_news; VK is not an active source.
         pass
     if args.source in {"steam", "all"}:
-        probes.append(("Steam sales", sales_preview))
+        probes.extend((("Steam sales", sales_preview),
+                       ("Steam game announcements", game_announcements),
+                       ("Steam catalog", steam_catalog)))
     for name, reader in probes:
         try:
             items = reader()
