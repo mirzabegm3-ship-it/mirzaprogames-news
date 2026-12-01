@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path
 import xml.etree.ElementTree as ET
-from news import blitz_news, steam_major_releases, article_image
+from news import blitz_news, article_image
 
 FEED = Path("vk-news.xml")
 STATE = Path("state/vk-rss.json")
@@ -23,12 +23,20 @@ def main():
         raise ValueError("Invalid RSS history")
     changed = False
     failed = False
+    # VK is intentionally Blitz-only; keep Steam delivery to Lolka independent.
+    for entry in channel.findall("item"):
+        if (entry.findtext("title") or "").startswith("Steam — "):
+            channel.remove(entry)
+            changed = True
+    description = channel.find("description")
+    if description is not None and description.text != "Новости Tanks Blitz для сообщества MirzaPROGames.":
+        description.text = "Новости Tanks Blitz для сообщества MirzaPROGames."
+        changed = True
     now = format_datetime(datetime.now(timezone.utc), usegmt=True)
     for source, name, reader in [
-        ("blitz_max", "Tanks Blitz", blitz_news), ("steam", "Steam", steam_major_releases)
+        ("blitz_max", "Tanks Blitz", blitz_news),
     ]:
         try:
-            bootstrap = source == "steam" and not state.get("steam_major_v1")
             collected = reader()
             items = list({x["id"]: x for x in collected}.values())
             if not items:
@@ -37,25 +45,13 @@ def main():
             print(f"{name}: source failed ({type(exc).__name__})")
             failed = True
             continue
-        if source not in state or bootstrap:
+        if source not in state:
             state[source] = sorted(set(state.get(source, [])) | {x["id"] for x in items})
-            if source == "steam":
-                state["steam_major_v1"] = True
-                # Remove old general Steam entries from RSS only. Do not
-                # touch posts already published on VK or the Blitz entries.
-                allowed = {hashlib.sha256(x["id"].encode()).hexdigest() for x in items}
-                for entry in channel.findall("item"):
-                    if ((entry.findtext("title") or "").startswith("Steam — ")
-                            and entry.findtext("guid") not in allowed):
-                        channel.remove(entry)
             changed = True
             print(f"{name}: expanded baseline saved; no old posts added")
             continue
         seen = set(state[source])
         new = [x for x in reversed(items) if x["id"] not in seen]
-        # Cap each Steam refresh, leaving remaining entries unseen for later runs.
-        if source == "steam":
-            new = new[:3]
         for item in new:
             entry = ET.Element("item")
             ET.SubElement(entry, "title").text = f"{name} — {item['title']}"
