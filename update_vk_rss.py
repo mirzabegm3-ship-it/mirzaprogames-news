@@ -3,8 +3,10 @@ import hashlib
 from html import escape
 import json
 from datetime import datetime, timezone
-from email.utils import format_datetime
+from email.utils import format_datetime, parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
 from news import blitz_news, article_image
 
@@ -14,6 +16,28 @@ ATOM = "http://www.w3.org/2005/Atom"
 ET.register_namespace("atom", ATOM)
 MEDIA = "http://search.yahoo.com/mrss/"
 ET.register_namespace("media", MEDIA)
+
+COVER = "https://raw.githubusercontent.com/mirzabegm3-ship-it/mirzaprogames-news/main/vk-blitz-cover.png"
+
+def format_post(entry, headline, image):
+    # VK can reinterpret Cyrillic in article titles after decoding the XML.
+    # The body uses a separate rendering path that displays Russian correctly.
+    posted = parsedate_to_datetime(entry.findtext("pubDate")).astimezone(ZoneInfo("Europe/Moscow"))
+    entry.find("title").text = f"Tanks Blitz | {posted:%d.%m.%Y %H:%M}"
+    if not image or "smile" in urlsplit(image).path.lower() or "sticker" in urlsplit(image).path.lower():
+        image = COVER
+    for tag in ("content", "thumbnail"):
+        element = entry.find(f"{{{MEDIA}}}{tag}")
+        if element is None:
+            element = ET.SubElement(entry, f"{{{MEDIA}}}{tag}")
+        element.set("url", image)
+        if tag == "content":
+            element.set("medium", "image")
+    url = escape(entry.findtext("link"), quote=True)
+    entry.find("description").text = (
+        f'<p>{escape(headline)}</p><p><img src="{escape(image, quote=True)}" alt="Tanks Blitz"/></p>'
+        f'<p>Источник: <a href="{url}">{url}</a></p>'
+    )
 
 def main():
     root = ET.parse(FEED)
@@ -27,6 +51,11 @@ def main():
     for entry in channel.findall("item"):
         if (entry.findtext("title") or "").startswith("Steam — "):
             channel.remove(entry)
+            changed = True
+        elif (entry.findtext("title") or "").startswith("Tanks Blitz — "):
+            headline = entry.findtext("title").removeprefix("Tanks Blitz — ")
+            media = entry.find(f"{{{MEDIA}}}content")
+            format_post(entry, headline, media.get("url") if media is not None else None)
             changed = True
     description = channel.find("description")
     if description is not None and description.text != "Новости Tanks Blitz для сообщества MirzaPROGames.":
@@ -54,19 +83,12 @@ def main():
         new = [x for x in reversed(items) if x["id"] not in seen]
         for item in new:
             entry = ET.Element("item")
-            ET.SubElement(entry, "title").text = f"{name} — {item['title']}"
+            ET.SubElement(entry, "title")
             ET.SubElement(entry, "link").text = item["url"]
             ET.SubElement(entry, "guid", {"isPermaLink": "false"}).text = hashlib.sha256(item["id"].encode()).hexdigest()
-            image = article_image(item)
-            description = escape(item["title"])
-            if image:
-                ET.SubElement(entry, f"{{{MEDIA}}}content", {"url": image, "medium": "image"})
-                description += '<br/><img src="' + escape(image, quote=True) + '" alt=""/>'
-                print(f"{name}: image included")
-            else:
-                print(f"{name}: no original image found")
-            ET.SubElement(entry, "description").text = description
+            ET.SubElement(entry, "description")
             ET.SubElement(entry, "pubDate").text = now
+            format_post(entry, item["title"], article_image(item))
             pos = next((i for i, child in enumerate(channel) if child.tag == "item"), len(channel))
             channel.insert(pos, entry)
             seen.add(item["id"])
