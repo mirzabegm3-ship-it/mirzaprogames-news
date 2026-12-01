@@ -17,6 +17,7 @@ ET.register_namespace("atom", ATOM)
 MEDIA = "http://search.yahoo.com/mrss/"
 ET.register_namespace("media", MEDIA)
 
+MAX_CHANNEL = "https://max.ru/tanksblitz"
 COVER = "https://raw.githubusercontent.com/mirzabegm3-ship-it/mirzaprogames-news/main/vk-blitz-cover.png"
 
 def format_post(entry, headline, image):
@@ -36,7 +37,7 @@ def format_post(entry, headline, image):
     url = escape(entry.findtext("link"), quote=True)
     entry.find("description").text = (
         f'<p>{escape(headline)}</p><p><img src="{escape(image, quote=True)}" alt="Tanks Blitz"/></p>'
-        f'<p>Источник: <a href="{url}">{url}</a></p>'
+        f'<p>Официальный источник Tanks Blitz в MAX: <a href="{url}">{url}</a></p>'
     )
 
 def main():
@@ -49,7 +50,7 @@ def main():
     failed = False
     # VK is intentionally Blitz-only; keep Steam delivery to Lolka independent.
     for entry in channel.findall("item"):
-        if (entry.findtext("title") or "").startswith("Steam — "):
+        if not (entry.findtext("link") or "").startswith(MAX_CHANNEL + "/"):
             channel.remove(entry)
             changed = True
         elif (entry.findtext("title") or "").startswith("Tanks Blitz — "):
@@ -57,9 +58,13 @@ def main():
             media = entry.find(f"{{{MEDIA}}}content")
             format_post(entry, headline, media.get("url") if media is not None else None)
             changed = True
+    channel_link = channel.find("link")
+    if channel_link.text != MAX_CHANNEL:
+        channel_link.text = MAX_CHANNEL
+        changed = True
     description = channel.find("description")
-    if description is not None and description.text != "Новости Tanks Blitz для сообщества MirzaPROGames.":
-        description.text = "Новости Tanks Blitz для сообщества MirzaPROGames."
+    if description is not None and description.text != "Новости из официального канала Tanks Blitz в MAX для сообщества MirzaPROGames.":
+        description.text = "Новости из официального канала Tanks Blitz в MAX для сообщества MirzaPROGames."
         changed = True
     now = format_datetime(datetime.now(timezone.utc), usegmt=True)
     for source, name, reader in [
