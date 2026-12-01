@@ -7,7 +7,7 @@ on:
       - steam_discounts.py
       - .github/workflows/steam-discounts.yml
   schedule:
-    - cron: '19 * * * *'
+    - cron: '4,19,34,49 * * * *'
 permissions:
   contents: write
 concurrency:

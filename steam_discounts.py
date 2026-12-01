@@ -1,176 +1,160 @@
-"""Find new Steam game discounts in Russia and Kazakhstan for the Lolka Steam channel."""
+"""Publish new game offers from Steam's public Specials hub to Lolka."""
 import json
 import re
-import sys
+import shutil
+import subprocess
+import tempfile
 import time
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
-
-from bs4 import BeautifulSoup
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from news import download, regional_status
 from publish_lolka import publish, webhook_url
 
 REGIONS = {"ru": ("Россия", "RUB"), "kz": ("Казахстан", "KZT")}
-PAGE_SIZE = 100
-PAGES_PER_REGION = 120
-SEND_BATCH = 40
 STATE = Path(".discount-state/discounts.json")
 STORE = "https://store.steampowered.com"
-EXAMPLE = "1174180"
+SECTION = STORE + "/specials/"
+PRICE_BATCH = 40
 
 
-def load_state():
-    if STATE.exists():
-        return json.loads(STATE.read_text(encoding="utf-8"))
-    return {
-        "regions": {cc: {"cursor": 0, "ready": False, "seen": [], "missing": [], "offers": {}}
-                    for cc in REGIONS},
-        "queue": {}, "sent": {}, "started": False,
-    }
+class SaleCards(HTMLParser):
+    """Select discounted app links on the Specials page, excluding navigation and bundles."""
+    def __init__(self):
+        super().__init__()
+        self.cards = {}
+        self.app = None
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "a":
+            parts = urlsplit(urljoin(STORE, values.get("href") or ""))
+            match = re.match(r"^/app/(\d+)(?:/|$)", parts.path)
+            self.app = match[1] if match and parts.hostname == "store.steampowered.com" else None
+            self.text = []
+            self.image = None
+        if self.app and tag in ("img", "source", "video"):
+            for key in ("data-src", "src", "poster", "srcset"):
+                value = values.get(key) or ""
+                if value:
+                    candidate = value.split(",")[0].split()[0]
+                    if urlsplit(candidate).scheme == "https" and f"/{self.app}/" in candidate:
+                        self.image = self.image or candidate
+
+    def handle_data(self, data):
+        if self.app:
+            self.text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.app:
+            if re.search(r"[-−–]\s*\d{1,3}\s*%", "".join(self.text)):
+                self.cards[self.app] = self.cards.get(self.app) or self.image
+            self.app = None
 
 
-def save(state):
-    raw = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
-    tmp = STATE.with_suffix(".tmp")
-    tmp.write_text(raw, encoding="utf-8")
-    tmp.replace(STATE)
-
-
-def search_page(cc, start, term=None):
-    query = {"cc": cc, "l": "russian", "specials": 1, "category1": 998, "infinite": 1,
-             "start": start, "count": PAGE_SIZE, "sort_by": "Name_ASC"}
-    if term:
-        query["term"] = term
-    data = json.loads(download(f"{STORE}/search/results/?" + urlencode(query)))
-    if not data.get("success") or int(data["start"]) != start:
-        raise ValueError(f"{cc}: Steam returned an incomplete search response")
-    total = int(data["total_count"])
-    rows = BeautifulSoup(data["results_html"], "html.parser").select("a.search_result_row")
-    if not rows and start < total:
-        raise ValueError(f"{cc}: Steam search returned an empty page at {start}")
-    offers = {}
-    for row in rows:
-        key = re.fullmatch(r"App_(\d+)", row.get("data-ds-itemkey", ""))
-        block = row.select_one(".discount_block[data-discount][data-price-final]")
-        if not key or block is None:
-            continue
-        percent = int(block["data-discount"])
-        if not 0 < percent <= 100:
-            continue
-        title = row.select_one(".title")
-        cover = row.select_one(".search_capsule img[src]")
-        if not title or not cover or urlsplit(cover["src"]).scheme != "https":
-            raise ValueError(f"{cc}: incomplete Steam sale card for {key[1]}")
-        offers[key[1]] = (percent, int(block["data-price-final"]), title.get_text(strip=True), cover["src"])
-    return total, len(rows), offers
-
-
-def scan(cc, state):
-    region = state["regions"][cc]
-    seen = set(region["seen"])
-    try:
-        for _ in range(PAGES_PER_REGION):
-            start = region["cursor"]
-            total, count, offers = search_page(cc, start)
-            if total <= 0 or (start == 0 and not offers):
-                raise ValueError(f"{cc}: search contained no discounted games")
-            for app, (percent, amount, title, cover) in offers.items():
-                current = [percent, amount]
-                if region["ready"] and region["offers"].get(app) != current:
-                    state["queue"][app] = [title, cover]
-                region["offers"][app] = current
-                seen.add(app)
-            region["cursor"] += count
-            if region["cursor"] >= total:
-                # A moving search result can shift one title across a page boundary.
-                missing = region["offers"].keys() - seen
-                for app in missing.intersection(region["missing"]):
-                    del region["offers"][app]
-                    if app in state["sent"]:
-                        state["sent"][app].pop(cc, None)
-                        if not state["sent"][app]:
-                            del state["sent"][app]
-                region.update(ready=True, cursor=0, missing=sorted(missing & region["offers"].keys()))
-                print(f"{cc}: completed scan of {len(seen)} discounted games", flush=True)
-                seen.clear()
-                break
-            time.sleep(1)
-    finally:
-        region["seen"] = sorted(seen)
-        save(state)
+def sale_cards(cc):
+    url = SECTION + "?" + urlencode({"cc": cc, "l": "russian"})
+    parser = SaleCards()
+    parser.feed(download(url).decode("utf-8"))
+    if not parser.cards:
+        # Some Steam responses contain only the client shell. Render the same hub.
+        chrome = shutil.which("google-chrome") or shutil.which("chromium")
+        if not chrome:
+            raise RuntimeError(f"{cc}: Steam requires a browser to render Specials")
+        with tempfile.TemporaryDirectory() as profile:
+            result = subprocess.run([chrome, "--headless", "--disable-dev-shm-usage",
+                                     "--user-data-dir=" + profile, "--virtual-time-budget=15000",
+                                     "--dump-dom", url], capture_output=True, timeout=90, check=True)
+        parser = SaleCards()
+        parser.feed(result.stdout.decode("utf-8"))
+    if not parser.cards:
+        raise ValueError(f"{cc}: no discounted game cards on the Specials page")
+    print(f"{cc}: {len(parser.cards)} discounted games on /specials/", flush=True)
+    return parser.cards
 
 
 def live_prices(apps, cc):
-    query = urlencode({"appids": ",".join(apps), "filters": "price_overview", "cc": cc, "l": "russian"})
-    data = json.loads(download(f"{STORE}/api/appdetails?" + query))
-    if not isinstance(data, dict) or set(data) != set(apps):
-        raise ValueError(f"{cc}: incomplete Steam price response")
     result = {}
-    for app, record in data.items():
-        details = record.get("data") or {}
-        price = details.get("price_overview") if isinstance(details, dict) else None
-        if price and price["currency"] == REGIONS[cc][1] and 0 < price["discount_percent"] <= 100:
-            result[app] = price
+    for start in range(0, len(apps), PRICE_BATCH):
+        batch = apps[start:start + PRICE_BATCH]
+        query = urlencode({"appids": ",".join(batch), "filters": "price_overview", "cc": cc, "l": "russian"})
+        records = json.loads(download(f"{STORE}/api/appdetails?" + query))
+        if not isinstance(records, dict) or set(records) != set(batch):
+            raise ValueError(f"{cc}: incomplete Steam price response")
+        for app, record in records.items():
+            details = record.get("data") or {}
+            price = details.get("price_overview") if isinstance(details, dict) else None
+            if price and price["currency"] == REGIONS[cc][1] and 0 < price["discount_percent"] <= 100:
+                result[app] = price
     return result
 
 
-def send_pending(state, url):
-    apps = list(state["queue"])[:SEND_BATCH]
-    if not apps:
-        return
-    by_region = {cc: live_prices(apps, cc) for cc in REGIONS}
-    for app in apps:
-        title, cover = state["queue"][app]
-        prices = {cc: results[app] for cc, results in by_region.items() if app in results}
-        signature = {cc: [p["discount_percent"], p["final"]] for cc, p in prices.items()}
-        if prices and signature != state["sent"].get(app):
-            lines = [title]
-            for cc in REGIONS:
-                if cc not in prices:
-                    lines.append(f"{REGIONS[cc][0]}: {regional_status(int(app), cc)}")
-                    continue
-                p = prices[cc]
-                original = p["initial_formatted"]
-                final = p["final_formatted"] or ("Бесплатно" if p["final"] == 0 else "")
-                lines.append(f'{REGIONS[cc][0]}: −{p["discount_percent"]}% · {original} → {final}')
-            # A single-region link opens that storefront; otherwise use the reader's own store.
-            query = "?l=russian" if len(prices) > 1 else "?cc=" + next(iter(prices)) + "&l=russian"
-            item = {"title": "\n".join(lines), "url": f"{STORE}/app/{app}/{query}", "image": cover}
-            publish(url, "Скидки Steam", item)
-            print(f"Lolka accepted Steam app {app}: {signature}", flush=True)
-            state["sent"][app] = signature
-        if not prices:
-            state["sent"].pop(app, None)
-        del state["queue"][app]
-        save(state)
-        time.sleep(1)
+def save(seen):
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"section": SECTION, "seen": seen}, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(STATE)
+
+
+def send_offer(url, app, cover, prices):
+    cc = next(iter(prices))
+    query = urlencode({"appids": app, "cc": cc, "l": "russian"})
+    record = json.loads(download(f"{STORE}/api/appdetails?" + query)).get(app, {})
+    details = record.get("data") or {}
+    name = details.get("name")
+    cover = cover or details.get("header_image")
+    if not name or not cover or urlsplit(cover).scheme != "https":
+        raise ValueError(f"Steam app {app}: missing official name or artwork")
+    lines = [name]
+    for region, (label, _) in REGIONS.items():
+        p = prices.get(region)
+        if p:
+            initial = p.get("initial_formatted") or f"{p['initial'] / 100:.2f} {p['currency']}"
+            final = p.get("final_formatted") or ("Бесплатно" if p["final"] == 0 else f"{p['final'] / 100:.2f} {p['currency']}")
+            lines.append(f"{label}: −{p['discount_percent']}% · {initial} → {final}")
+        else:
+            lines.append(f"{label}: {regional_status(int(app), region)}")
+    params = {"l": "russian"} if len(prices) > 1 else {"cc": cc, "l": "russian"}
+    publish(url, "Скидки Steam", {"title": "\n".join(lines), "url": f"{STORE}/app/{app}/?" + urlencode(params),
+                                 "image": cover})
 
 
 def main():
     url = webhook_url()
-    state = load_state()
-    if not state["started"]:
-        # Start with the requested example only when Steam actually lists the deal.
-        for cc in REGIONS:
-            _, _, offers = search_page(cc, 0, "Red Dead Redemption 2")
-            if EXAMPLE in offers:
-                state["queue"][EXAMPLE] = list(offers[EXAMPLE][2:])
-                break
-        state["started"] = True
-        save(state)
-    send_pending(state, url)
-    failed = False
+    state = json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
+    baseline = state.get("section") != SECTION
+    seen = {} if baseline else state["seen"]
+    shelves = {cc: sale_cards(cc) for cc in REGIONS}
+    cards = {}
+    for offers in shelves.values():
+        for app, cover in offers.items():
+            cards[app] = cards.get(app) or cover
+    apps = list(dict.fromkeys([*cards, *seen]))
+    by_region = {cc: live_prices(apps, cc) for cc in REGIONS}
     for cc in REGIONS:
-        try:
-            scan(cc, state)
-        except Exception as exc:
-            print(f"{cc}: scan paused at {state['regions'][cc]['cursor']}: {type(exc).__name__}: {exc}", flush=True)
-            failed = True
-    send_pending(state, url)
-    print(f"Pending discounted games: {len(state['queue'])}", flush=True)
-    return int(failed)
+        if not (shelves[cc].keys() & by_region[cc].keys()):
+            raise ValueError(f"{cc}: no Specials price verified in the requested region")
+    for app in apps:
+        prices = {cc: entries[app] for cc, entries in by_region.items() if app in entries}
+        if not prices:
+            seen.pop(app, None)
+            continue
+        if not any(app in shelves[cc] for cc in prices):
+            continue
+        signature = {cc: [p["discount_percent"], p["final"]] for cc, p in prices.items()}
+        if seen.get(app) == signature:
+            continue
+        if not baseline:
+            send_offer(url, app, cards[app], prices)
+            print(f"Lolka accepted Specials app {app}", flush=True)
+        seen[app] = signature
+        if not baseline:
+            save(seen)
+            time.sleep(1)
+    save(seen)
+    if baseline:
+        print(f"Initialized Specials baseline: {len(seen)} offers; no old posts sent.", flush=True)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
