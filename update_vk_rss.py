@@ -18,25 +18,29 @@ MEDIA = "http://search.yahoo.com/mrss/"
 ET.register_namespace("media", MEDIA)
 
 MAX_CHANNEL = "https://max.ru/tanksblitz"
-COVER = "https://raw.githubusercontent.com/mirzabegm3-ship-it/mirzaprogames-news/main/vk-blitz-cover.png"
 
 def format_post(entry, headline, image):
     # VK can reinterpret Cyrillic in article titles after decoding the XML.
     # The body uses a separate rendering path that displays Russian correctly.
     posted = parsedate_to_datetime(entry.findtext("pubDate")).astimezone(ZoneInfo("Europe/Moscow"))
     entry.find("title").text = f"Tanks Blitz | {posted:%d.%m.%Y %H:%M}"
-    if not image or "smile" in urlsplit(image).path.lower() or "sticker" in urlsplit(image).path.lower():
-        image = COVER
+    image_html = ""
+    image_path = urlsplit(image or "").path.lower()
+    if image and "smile" not in image_path and "sticker" not in image_path:
+        image_html = f'<p><img src="{escape(image, quote=True)}" alt="Tanks Blitz"/></p>'
     for tag in ("content", "thumbnail"):
         element = entry.find(f"{{{MEDIA}}}{tag}")
-        if element is None:
-            element = ET.SubElement(entry, f"{{{MEDIA}}}{tag}")
-        element.set("url", image)
-        if tag == "content":
-            element.set("medium", "image")
+        if image_html:
+            if element is None:
+                element = ET.SubElement(entry, f"{{{MEDIA}}}{tag}")
+            element.set("url", image)
+            if tag == "content":
+                element.set("medium", "image")
+        elif element is not None:
+            entry.remove(element)
     url = escape(entry.findtext("link"), quote=True)
     entry.find("description").text = (
-        f'<p>{escape(headline)}</p><p><img src="{escape(image, quote=True)}" alt="Tanks Blitz"/></p>'
+        f'<p>{escape(headline)}</p>{image_html}'
         f'<p>Официальный источник Tanks Blitz в MAX: <a href="{url}">{url}</a></p>'
     )
 
