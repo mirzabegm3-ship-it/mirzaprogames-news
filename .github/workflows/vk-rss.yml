@@ -1,8 +1,7 @@
 name: VK RSS automatic news
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '2,17,32,47 * * * *'
+  # Automatic VK RSS refresh paused at the owner's request.
 permissions:
   contents: write
 concurrency:
