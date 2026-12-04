@@ -142,6 +142,19 @@ def blitz_payloads(item, image=None):
     return payloads
 
 
+def format_steam_title(title, item):
+    """Separate generated regional statuses without changing their values."""
+    flags = {"Россия": "🇷🇺", "Казахстан": "🇰🇿"}
+    base, marker, statuses = title.rpartition(" | Россия: ")
+    if marker and "; Казахстан: " in statuses:
+        ru, kz = statuses.split("; Казахстан: ", 1)
+        if item.get("id", "").startswith(("steam:catalog:new_releases:", "steam:catalog:coming_soon:")):
+            base = re.sub(r" — (?:Россия(?:, Казахстан)?|Казахстан)$", "", base)
+        title = f"{base}\n\nРоссия: {ru}\nКазахстан: {kz}"
+    title = re.sub(r"(?m)^(Россия|Казахстан):", lambda m: f"{flags[m[1]]} {m[1]}:", title)
+    return title
+
+
 def publish(url, name, item):
     image = article_image(item)
     if not image or urlsplit(image).scheme != "https":
@@ -156,7 +169,8 @@ def publish(url, name, item):
                "🏷️ Скидки Steam" if name == "Скидки Steam" else f"📰 {name}")
     content = f"{heading}\n{title}\n{item['url']}"
     if name in ("Steam", "Скидки Steam"):
-        content = f"━━━━━━━━━━\n{heading}\n{title}\n\n🔗 {item['url']}"
+        title = format_steam_title(title, item)
+        content = f"━━━━━━━━━━━━━━━\n{heading}\n\n{title}\n\n🔗 {item['url']}"
     payload = {"content": content}
     if image:
         payload["embeds"] = [{"image": {"url": image}}]
