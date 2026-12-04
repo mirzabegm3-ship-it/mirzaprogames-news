@@ -156,7 +156,7 @@ def publish(url, name, item):
                "🏷️ Скидки Steam" if name == "Скидки Steam" else f"📰 {name}")
     content = f"{heading}\n{title}\n{item['url']}"
     if name in ("Steam", "Скидки Steam"):
-        content = f"━━━━━━━━━━━━━━━━━━━━\n{heading}\n{title}\n\n🔗 {item['url']}"
+        content = f"━━━━━━━━━━\n{heading}\n{title}\n\n🔗 {item['url']}"
     payload = {"content": content}
     if image:
         payload["embeds"] = [{"image": {"url": image}}]
