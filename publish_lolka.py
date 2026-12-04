@@ -88,47 +88,82 @@ def max_post_text(item):
     return body
 
 
-def split_blitz_text(text, limit=1500):
-    """Preserve long posts by sending consecutive parts instead of truncating."""
+def text_units(text):
+    """Conservative character count, including emoji represented by surrogate pairs."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def split_blitz_text(text, limit):
+    """Keep all characters; prefer paragraph or word boundaries."""
     chunks = []
-    while len(text) > limit:
-        end = text.rfind("\n", 0, limit + 1)
-        if end < limit // 2:
-            end = text.rfind(" ", 0, limit + 1)
-        if end <= 0:
-            end = limit
+    while text_units(text) > limit:
+        end = 0
+        used = 0
+        for char in text:
+            cost = 2 if ord(char) > 0xFFFF else 1
+            if used + cost > limit:
+                break
+            used += cost
+            end += 1
+        boundary = text.rfind("\n", 0, end)
+        if boundary < end * 0.8:
+            boundary = text.rfind(" ", 0, end)
+        if boundary >= end * 0.8:
+            end = boundary + 1
         chunks.append(text[:end])
-        text = text[end:].lstrip("\n ")
+        text = text[end:]
     if text:
         chunks.append(text)
     return chunks
 
 
+def blitz_payloads(item, image=None):
+    body = item["full_text"].replace("@", "@\u200b")
+    heading = "━━━━━━━━━━━━━━━━━━━━\n📰 Tanks Blitz · MAX"
+    source = f"🔗 {item['url']}"
+    plain = f"{heading}\n\n{body}\n\n{source}"
+    if text_units(plain) <= 2000:
+        payload = {"content": plain}
+        if image:
+            payload["embeds"] = [{"image": {"url": image}}]
+        return [payload]
+
+    # Lolka allows 4096 characters per description and 6000 combined
+    # embed text characters per message. Keep header and source in content.
+    parts = split_blitz_text(body, 6000)
+    payloads = []
+    for i, part in enumerate(parts, 1):
+        label = f" · {i}/{len(parts)}" if len(parts) > 1 else ""
+        embeds = [{"description": chunk}
+                  for chunk in split_blitz_text(part, 4096)]
+        if image and i == 1:
+            embeds[-1]["image"] = {"url": image}
+        payloads.append({"content": f"{heading}{label}\n{source}", "embeds": embeds})
+    return payloads
+
+
 def publish(url, name, item):
+    image = article_image(item)
+    if not image or urlsplit(image).scheme != "https":
+        image = None
+    if name == "Tanks Blitz":
+        for payload in blitz_payloads(item, image):
+            send_payload(url, payload)
+        return
+
     title = item["title"].replace("@", "@\u200b")
     heading = (steam_category(item) if name == "Steam" else
                "🏷️ Скидки Steam" if name == "Скидки Steam" else f"📰 {name}")
     content = f"{heading}\n{title}\n{item['url']}"
     if name in ("Steam", "Скидки Steam"):
         content = f"━━━━━━━━━━━━━━━━━━━━\n{heading}\n{title}\n\n🔗 {item['url']}"
-    contents = [content]
-    if name == "Tanks Blitz":
-        body = item["full_text"].replace("@", "@\u200b")
-        chunks = split_blitz_text(body)
-        contents = [f"━━━━━━━━━━━━━━━━━━━━\n📰 Tanks Blitz · MAX"
-                    + (f" · {i}/{len(chunks)}" if len(chunks) > 1 else "")
-                    + f"\n\n{chunk}\n\n🔗 {item['url']}"
-                    for i, chunk in enumerate(chunks, 1)]
-    payload = {"content": contents[0]}
-    image = article_image(item)
-    if image and urlsplit(image).scheme == "https":
+    payload = {"content": content}
+    if image:
         payload["embeds"] = [{"image": {"url": image}}]
         print(f"{name}: original image included in request.")
     else:
         print(f"{name}: no original image found; sending source link.")
     send_payload(url, payload)
-    for content in contents[1:]:
-        send_payload(url, {"content": content})
 
 
 def send_payload(url, payload):
