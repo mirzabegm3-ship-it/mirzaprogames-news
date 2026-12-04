@@ -3,13 +3,15 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 
-from news import blitz_news, steam_news, article_image
+from bs4 import BeautifulSoup, NavigableString, Tag
+from news import blitz_news, steam_news, article_image, download
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -40,6 +42,68 @@ def steam_category(item):
     return "📰 Новости Steam"
 
 
+def max_post_text(item):
+    """Read the public individual MAX post, not the shortened channel teaser."""
+    soup = BeautifulSoup(download(item["url"]), "html.parser")
+    root = soup.body or soup
+    for node in root.select("script, style, noscript, svg, template, [hidden], [aria-hidden='true']"):
+        if node.parent is not None:
+            node.decompose()
+    blocks = {"div", "p", "section", "article", "main", "header", "footer", "li",
+              "ul", "ol", "blockquote", "h1", "h2", "h3", "h4", "pre", "button"}
+
+    def render(node):
+        if isinstance(node, NavigableString):
+            return re.sub(r"\s+", " ", str(node))
+        if not isinstance(node, Tag):
+            return ""
+        if node.name == "br":
+            return "\n"
+        if node.name == "img":
+            return ""
+        value = "".join(render(child) for child in node.children)
+        if node.name == "a" and value.strip():
+            href = urljoin(item["url"], node.get("href", ""))
+            if (urlsplit(href).scheme in ("https", "http")
+                    and urlsplit(href).hostname not in ("max.ru", "www.max.ru")
+                    and href not in value):
+                value += f" ({href})"
+        return "\n" + value + "\n" if node.name in blocks else value
+
+    rendered = render(root)
+    stamp = re.search(
+        r"\b\d{1,2}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)"
+        r"\s+\d{4}\s*,\s*\d{1,2}:\d{2}\b", rendered, re.IGNORECASE)
+    if not stamp:
+        raise ValueError("MAX post date not found")
+    tail = rendered[stamp.end():]
+    end = re.search(r"(?:Перейти к посту|Если у\s*вас установлено приложение|Другие публикации канала)", tail)
+    if not end:
+        raise ValueError("MAX post boundary not found")
+    body = tail[:end.start()]
+    body = "\n".join(line.strip() for line in body.splitlines())
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    if not body:
+        raise ValueError("MAX full post text is empty")
+    return body
+
+
+def split_blitz_text(text, limit=1500):
+    """Preserve long posts by sending consecutive parts instead of truncating."""
+    chunks = []
+    while len(text) > limit:
+        end = text.rfind("\n", 0, limit + 1)
+        if end < limit // 2:
+            end = text.rfind(" ", 0, limit + 1)
+        if end <= 0:
+            end = limit
+        chunks.append(text[:end])
+        text = text[end:].lstrip("\n ")
+    if text:
+        chunks.append(text)
+    return chunks
+
+
 def publish(url, name, item):
     title = item["title"].replace("@", "@\u200b")
     heading = (steam_category(item) if name == "Steam" else
@@ -47,13 +111,27 @@ def publish(url, name, item):
     content = f"{heading}\n{title}\n{item['url']}"
     if name in ("Steam", "Скидки Steam"):
         content = f"━━━━━━━━━━━━━━━━━━━━\n{heading}\n{title}\n\n🔗 {item['url']}"
-    payload = {"content": content}
+    contents = [content]
+    if name == "Tanks Blitz":
+        body = item["full_text"].replace("@", "@\u200b")
+        chunks = split_blitz_text(body)
+        contents = [f"━━━━━━━━━━━━━━━━━━━━\n📰 Tanks Blitz · MAX"
+                    + (f" · {i}/{len(chunks)}" if len(chunks) > 1 else "")
+                    + f"\n\n{chunk}\n\n🔗 {item['url']}"
+                    for i, chunk in enumerate(chunks, 1)]
+    payload = {"content": contents[0]}
     image = article_image(item)
     if image and urlsplit(image).scheme == "https":
         payload["embeds"] = [{"image": {"url": image}}]
         print(f"{name}: original image included in request.")
     else:
         print(f"{name}: no original image found; sending source link.")
+    send_payload(url, payload)
+    for content in contents[1:]:
+        send_payload(url, {"content": content})
+
+
+def send_payload(url, payload):
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers={
         "Content-Type": "application/json",
@@ -113,6 +191,12 @@ def main():
     pending = [(ident, item) for ident, item in reversed(items) if ident not in seen]
     print(f"{name}: {len(pending)} unseen news items.")
     for ident, item in pending[:5]:
+        if args.source == "blitz":
+            try:
+                item["full_text"] = max_post_text(item)
+            except Exception as exc:
+                print(f"MAX full text unavailable ({type(exc).__name__}); will retry this post.")
+                continue
         publish(url, name, item)
         seen.add(ident)
         save_state(path, seen)
