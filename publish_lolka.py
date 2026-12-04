@@ -44,7 +44,10 @@ def publish(url, name, item):
     title = item["title"].replace("@", "@\u200b")
     heading = (steam_category(item) if name == "Steam" else
                "🏷️ Скидки Steam" if name == "Скидки Steam" else f"📰 {name}")
-    payload = {"content": f"{heading}\n{title}\n{item['url']}"}
+    content = f"{heading}\n{title}\n{item['url']}"
+    if name in ("Steam", "Скидки Steam"):
+        content = f"━━━━━━━━━━━━━━━━━━━━\n{heading}\n{title}\n\n🔗 {item['url']}"
+    payload = {"content": content}
     image = article_image(item)
     if image and urlsplit(image).scheme == "https":
         payload["embeds"] = [{"image": {"url": image}}]
