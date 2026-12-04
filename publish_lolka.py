@@ -119,7 +119,7 @@ def split_blitz_text(text, limit):
 
 def blitz_payloads(item, image=None):
     body = item["full_text"].replace("@", "@\u200b")
-    heading = "━━━━━━━━━━━━━━━━━━━━\n📰 Tanks Blitz · MAX"
+    heading = "━━━━━━━━━━\n📰 Tanks Blitz · MAX"
     source = f"🔗 {item['url']}"
     plain = f"{heading}\n\n{body}\n\n{source}"
     if text_units(plain) <= 2000:
