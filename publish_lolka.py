@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit, urljoin
 
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 from news import blitz_news, steam_news, article_image, download
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -53,6 +53,9 @@ def max_post_text(item):
               "ul", "ol", "blockquote", "h1", "h2", "h3", "h4", "pre", "button"}
 
     def render(node):
+        # MAX SSR hydration markers are HTML comments, not visible post text.
+        if isinstance(node, Comment):
+            return ""
         if isinstance(node, NavigableString):
             return re.sub(r"\s+", " ", str(node))
         if not isinstance(node, Tag):
