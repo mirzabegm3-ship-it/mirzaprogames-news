@@ -42,8 +42,8 @@ def steam_category(item):
     return "📰 Новости Steam"
 
 
-def max_post_text(item):
-    """Read the public individual MAX post, not the shortened channel teaser."""
+def max_post(item):
+    """Read the text and ordered photo attachments of the public MAX post."""
     soup = BeautifulSoup(download(item["url"]), "html.parser")
     root = soup.body or soup
     for node in root.select("script, style, noscript, svg, template, [hidden], [aria-hidden='true']"):
@@ -88,7 +88,18 @@ def max_post_text(item):
     body = re.sub(r"\n{3,}", "\n\n", body).strip()
     if not body:
         raise ValueError("MAX full post text is empty")
-    return body
+    photos = []
+    seen = set()
+    for photo in root.select(".attachments figure.photos img.photo[src]"):
+        raw = photo["src"].strip()
+        if not raw:
+            continue
+        url = urljoin(item["url"], raw)
+        parts = urlsplit(url)
+        if parts.scheme == "https" and parts.hostname and url not in seen:
+            photos.append(url)
+            seen.add(url)
+    return body, photos
 
 
 def text_units(text):
@@ -120,27 +131,36 @@ def split_blitz_text(text, limit):
     return chunks
 
 
-def blitz_payloads(item, image=None):
+def blitz_payloads(item, images=()):
     body = item["full_text"].replace("@", "@\u200b")
     heading = "━━━━━━━━━━\n📰 Tanks Blitz · MAX"
     source = f"🔗 {item['url']}"
     plain = f"{heading}\n\n{body}\n\n{source}"
-    if text_units(plain) <= 2000:
+    # Lolka allows up to 10 embeds per message, 4096 characters per
+    # description and 6000 combined characters across all embeds.
+    if text_units(plain) <= 2000 and len(images) <= 10:
         payload = {"content": plain}
-        if image:
-            payload["embeds"] = [{"image": {"url": image}}]
+        if images:
+            payload["embeds"] = [{"image": {"url": image}} for image in images]
         return [payload]
 
-    # Lolka allows 4096 characters per description and 6000 combined
-    # embed text characters per message. Keep header and source in content.
-    parts = split_blitz_text(body, 6000)
+    batches = [[{"description": chunk} for chunk in split_blitz_text(part, 4096)]
+               for part in split_blitz_text(body, 6000)]
+    if not batches:
+        batches = [[]]
+    # Photos are shown together after the whole text whenever they fit.
+    last = batches[-1]
+    photos = list(images)
+    if last and photos:
+        last[-1]["image"] = {"url": photos.pop(0)}
+    for image in photos:
+        if len(batches[-1]) >= 10:
+            batches.append([])
+        batches[-1].append({"image": {"url": image}})
+
     payloads = []
-    for i, part in enumerate(parts, 1):
-        label = f" · {i}/{len(parts)}" if len(parts) > 1 else ""
-        embeds = [{"description": chunk}
-                  for chunk in split_blitz_text(part, 4096)]
-        if image and i == 1:
-            embeds[-1]["image"] = {"url": image}
+    for i, embeds in enumerate(batches, 1):
+        label = f" · {i}/{len(batches)}" if len(batches) > 1 else ""
         payloads.append({"content": f"{heading}{label}\n{source}", "embeds": embeds})
     return payloads
 
@@ -159,14 +179,19 @@ def format_steam_title(title, item):
 
 
 def publish(url, name, item):
+    if name == "Tanks Blitz":
+        images = item["photos"]
+        if not images:
+            preview = article_image(item)
+            if preview and urlsplit(preview).scheme == "https":
+                images = [preview]
+        for payload in blitz_payloads(item, images):
+            send_payload(url, payload)
+        print(f"{name}: {len(images)} original image(s) included in request(s).")
+        return
     image = article_image(item)
     if not image or urlsplit(image).scheme != "https":
         image = None
-    if name == "Tanks Blitz":
-        for payload in blitz_payloads(item, image):
-            send_payload(url, payload)
-        return
-
     title = item["title"].replace("@", "@\u200b")
     heading = (steam_category(item) if name == "Steam" else
                "🏷️ Скидки Steam" if name == "Скидки Steam" else f"📰 {name}")
@@ -245,7 +270,7 @@ def main():
     for ident, item in pending[:5]:
         if args.source == "blitz":
             try:
-                item["full_text"] = max_post_text(item)
+                item["full_text"], item["photos"] = max_post(item)
             except Exception as exc:
                 print(f"MAX full text unavailable ({type(exc).__name__}); will retry this post.")
                 continue
