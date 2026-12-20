@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from news import download, regional_status
-from publish_lolka import publish, webhook_url
+from publish_lolka import send_payload, webhook_url
 
 REGIONS = {"ru": ("Россия", "RUB"), "kz": ("Казахстан", "KZT")}
 STATE = Path(".discount-state/discounts.json")
@@ -96,6 +96,45 @@ def save(seen):
     tmp.replace(STATE)
 
 
+def steam_screenshots(details, cover):
+    """Select up to two distinct public Steam screenshots in store order."""
+    seen = {urlsplit(cover)._replace(query="", fragment="").geturl()}
+    screenshots = details.get("screenshots")
+    if not isinstance(screenshots, list):
+        return
+    for shot in screenshots:
+        if not isinstance(shot, dict):
+            continue
+        for field in ("path_full", "path_thumbnail"):
+            image = shot.get(field)
+            if not isinstance(image, str) or any(c.isspace() for c in image):
+                continue
+            try:
+                parts = urlsplit(image)
+                host = parts.hostname or ""
+                if (parts.scheme != "https" or parts.username or parts.password
+                        or not (host == "steamstatic.com" or host.endswith(".steamstatic.com"))):
+                    continue
+            except ValueError:
+                continue
+            key = parts._replace(query="", fragment="").geturl()
+            if key in seen:
+                break
+            seen.add(key)
+            yield image
+            break
+        if len(seen) == 3:
+            return
+
+
+def card_text(value):
+    # Keep Steam's names literal and prevent accidental Lolka mentions.
+    value = " ".join(str(value).split()).replace("@", "@\u200b")
+    for marker in ("\\", "*", "_", "~", "|", "[", "]", "<", ">"):
+        value = value.replace(marker, "\\" + marker)
+    return value
+
+
 def send_offer(url, app, cover, prices):
     cc = next(iter(prices))
     query = urlencode({"appids": app, "cc": cc, "l": "russian"})
@@ -105,18 +144,30 @@ def send_offer(url, app, cover, prices):
     cover = cover or details.get("header_image")
     if not name or not cover or urlsplit(cover).scheme != "https":
         raise ValueError(f"Steam app {app}: missing official name or artwork")
-    lines = [name]
+    lines = [f"**{card_text(name)}**"]
     for region, (label, _) in REGIONS.items():
         p = prices.get(region)
         if p:
             initial = p.get("initial_formatted") or f"{p['initial'] / 100:.2f} {p['currency']}"
             final = p.get("final_formatted") or ("Бесплатно" if p["final"] == 0 else f"{p['final'] / 100:.2f} {p['currency']}")
-            lines.append(f"{label}: −{p['discount_percent']}% · {initial} → {final}")
+            lines.append(f"{label}: **−{p['discount_percent']}%** · {card_text(initial)} → **{card_text(final)}**")
         else:
-            lines.append(f"{label}: {regional_status(int(app), region)}")
+            lines.append(f"{label}: {card_text(regional_status(int(app), region))}")
     params = {"l": "russian"} if len(prices) > 1 else {"cc": cc, "l": "russian"}
-    publish(url, "Скидки Steam", {"title": "\n".join(lines), "url": f"{STORE}/app/{app}/?" + urlencode(params),
-                                 "image": cover})
+    store_url = f"{STORE}/app/{app}/?" + urlencode(params)
+    links = [f"[Открыть в Steam]({store_url})"]
+    movies = details.get("movies")
+    if isinstance(movies, list) and any(isinstance(movie, dict) and movie.get("id") for movie in movies):
+        links.append(f"[Смотреть трейлер в Steam]({store_url}#game_highlights)")
+    lines += ["", " · ".join(links)]
+    embeds = [{
+        "title": "🏷️ Скидка Steam",
+        "description": "\n".join(lines),
+        "color": 0x2563EB,
+        "image": {"url": cover},
+    }]
+    embeds.extend({"image": {"url": image}} for image in steam_screenshots(details, cover))
+    send_payload(url, {"embeds": embeds})
 
 
 def main():
