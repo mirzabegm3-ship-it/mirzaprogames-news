@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit, urljoin
@@ -267,7 +268,10 @@ def main():
         return
     pending = [(ident, item) for ident, item in reversed(items) if ident not in seen]
     print(f"{name}: {len(pending)} unseen news items.")
-    for ident, item in pending[:5]:
+    batch_limit = 10 if args.source == "steam" else 5
+    for index, (ident, item) in enumerate(pending[:batch_limit]):
+        if args.source == "steam" and index:
+            time.sleep(3)
         if args.source == "blitz":
             try:
                 item["full_text"], item["photos"] = max_post(item)
